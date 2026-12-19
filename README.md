@@ -7,7 +7,11 @@ A one-tap 3D tower stacking game for phones.
 - Land within a hair of perfect to keep the full size. A streak of 5+ perfects grows the slab back a little.
 - Miss completely and the game ends. Each floor slides in faster than the last.
 
-Open `index.html` through any static server (it loads `vendor/three.module.min.js` as an ES module), e.g.
+The tower rises from a little city block: cars and buses drive past, people stroll the sidewalks.
+Every floor you land gets windows; from floor 5 balconies appear, then clouds (floor 8),
+flocks of birds (floor 14) and airplanes (floor 22) drift by as you climb.
+
+Open `index.html` through any static server (it loads `game.js` and `vendor/three.module.min.js` as ES modules), e.g.
 `python3 -m http.server` and visit http://localhost:8000. Works as-is on GitHub Pages.
 
 Three.js r170 is vendored under `vendor/` (MIT, see `vendor/three.LICENSE`).

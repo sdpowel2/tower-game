@@ -1,0 +1,627 @@
+import * as THREE from './vendor/three.module.min.js';
+
+// ---------- tuning ----------
+const H = 0.6;            // floor height
+const BASE = 3.2;         // starting slab width
+const RANGE = 5;          // how far the slab travels each side
+const PERFECT = 0.12;     // snap tolerance for a perfect drop
+const GROUND = -2.4;      // street level (the lobby fills the space up to floor 0)
+const LAND = 12.5;        // half-size of the city block diorama
+const STAGE = { balcony: 5, clouds: 8, birds: 14, planes: 22 };   // floor where each appears
+const speedFor = lvl => Math.min(2.8 + (lvl - 1) * 0.13, 10);
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[Math.random() * a.length | 0];
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// ---------- DOM ----------
+const $ = id => document.getElementById(id);
+const ui = {
+  hud: $('hud'), score: $('score'), best: $('best'), pop: $('pop'), hint: $('hint'),
+  start: $('start'), over: $('over'), final: $('final'), newBest: $('newBest'), overBest: $('overBest')
+};
+
+// ---------- persistent best ----------
+let best = 0;
+try { best = +localStorage.getItem('towerstack.best') || 0; } catch {}
+const saveBest = () => { try { localStorage.setItem('towerstack.best', best); } catch {} };
+
+// ---------- three setup ----------
+const canvas = $('stage');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+
+const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 400);
+const ELEV = THREE.MathUtils.degToRad(33);   // gentle angle, not too steep
+const AZIM = Math.PI / 4;
+const DIST = 60;
+const HORIZ = new THREE.Vector3(Math.sin(AZIM), 0, Math.cos(AZIM));      // toward the camera, flat
+const RIGHT = new THREE.Vector3(Math.cos(AZIM), 0, -Math.sin(AZIM));     // screen right, flat
+const camDir = HORIZ.clone().multiplyScalar(Math.cos(ELEV)).setY(Math.sin(ELEV));
+const camTarget = new THREE.Vector3();
+let camY = 0, zoom = 1, zoomGoal = 1;
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x3a4660, 1.25));
+const sun = new THREE.DirectionalLight(0xffffff, 2.1);
+sun.position.set(2, 10, 7);          // lights top most, +z face medium, +x face darkest
+scene.add(sun, sun.target);
+
+// ---------- shared geometry / materials ----------
+const unitBox = new THREE.BoxGeometry(1, 1, 1);
+const unitEdges = new THREE.EdgesGeometry(unitBox);
+const sphereGeo = new THREE.SphereGeometry(1, 14, 10);
+const canopyGeo = new THREE.IcosahedronGeometry(1, 0);
+const wheelGeo = new THREE.CylinderGeometry(0.13, 0.13, 0.1, 12).rotateX(Math.PI / 2);
+const fuselageGeo = new THREE.CylinderGeometry(0.16, 0.12, 2.4, 12).rotateZ(Math.PI / 2);
+
+const mats = new Map();
+const lam = (c, flat = false) => {
+  const k = c + flat;
+  if (!mats.has(k)) mats.set(k, new THREE.MeshLambertMaterial({ color: c, flatShading: flat }));
+  return mats.get(k);
+};
+function box(parent, w, h, d, x, y, z, color) {
+  const m = new THREE.Mesh(unitBox, lam(color));
+  m.scale.set(w, h, d); m.position.set(x, y, z);
+  parent.add(m);
+  return m;
+}
+function mesh(parent, geo, color, x, y, z, s = 1) {
+  const m = new THREE.Mesh(geo, typeof color === 'string' ? lam(color) : color);
+  m.position.set(x, y, z); m.scale.setScalar(s);
+  parent.add(m);
+  return m;
+}
+
+// ---------- facades: windows + balconies (instanced so a tall tower stays cheap) ----------
+const CAP = 12000;
+function instanced(mat) {
+  const m = new THREE.InstancedMesh(unitBox, mat, CAP);
+  m.count = 0; m.frustumCulled = false;
+  m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(CAP * 3), 3);
+  scene.add(m);
+  return m;
+}
+const glass = instanced(new THREE.MeshBasicMaterial());
+const balc = instanced(new THREE.MeshLambertMaterial());
+const rail = instanced(new THREE.MeshLambertMaterial());
+const dummy = new THREE.Object3D(), tmpC = new THREE.Color();
+function put(im, x, y, z, sx, sy, sz, color) {
+  if (im.count >= CAP) return;
+  dummy.position.set(x, y, z); dummy.scale.set(sx, sy, sz); dummy.updateMatrix();
+  im.setMatrixAt(im.count, dummy.matrix);
+  im.setColorAt(im.count, tmpC.set(color));
+  im.count++;
+  im.instanceMatrix.needsUpdate = true; im.instanceColor.needsUpdate = true;
+}
+const GLASS = ['#2f4a6e', '#3b5c85', '#4d6f99', '#27405f', '#5b7fa8'];
+const LIT = ['#ffe39a', '#ffd27a', '#fff0c2'];
+const winColor = () => Math.random() < 0.16 ? pick(LIT) : pick(GLASS);
+
+// Windows on the two faces the camera sees (+x and +z). Optional balconies under every other window.
+function facade(cx, cy, cz, w, d, o = {}) {
+  const winH = o.winH ?? 0.3, step = o.step ?? 0.8;
+  for (const f of [{ n: 'x', len: d, half: w / 2 }, { n: 'z', len: w, half: d / 2 }]) {
+    const count = f.len < 0.45 ? 0 : Math.max(1, Math.floor(f.len / step));
+    if (!count) continue;
+    const sp = f.len / count, ww = Math.min(o.maxW ?? 0.42, sp - 0.18);
+    const at = (out, along, y, sOut, sAlong, sy, im, col) => f.n === 'x'
+      ? put(im, cx + f.half + out, y, cz + along, sOut, sy, sAlong, col)
+      : put(im, cx + along, y, cz + f.half + out, sAlong, sy, sOut, col);
+    for (let i = 0; i < count; i++) {
+      const t = -f.len / 2 + sp * (i + 0.5);
+      at(0.012, t, cy, 0.03, ww, winH, glass, o.color ?? winColor());
+      if (o.balcony && ww > 0.15 && i % 2 === o.parity) {
+        const by = cy - winH / 2 - 0.02;
+        at(0.13, t, by, 0.26, ww + 0.18, 0.05, balc, '#ece7dc');
+        at(0.255, t, by + 0.09, 0.025, ww + 0.18, 0.14, rail, '#f7f4ee');
+      }
+    }
+  }
+}
+
+// ---------- the street: a little city-block diorama ----------
+const city = new THREE.Group();
+scene.add(city);
+const ROAD = [4.6, 7.4];          // road strip runs along x
+{
+  const L2 = LAND * 2;
+  box(city, L2, 1.6, L2, 0, GROUND - 0.9, 0, '#8a7560');                         // earth
+  box(city, L2, 0.1, LAND + ROAD[0], 0, GROUND - 0.05, (ROAD[0] - LAND) / 2, '#8fbf6a'); // grass behind
+  box(city, L2, 0.1, LAND - ROAD[1], 0, GROUND - 0.05, (ROAD[1] + LAND) / 2, '#8fbf6a'); // grass in front
+  box(city, L2, 0.1, ROAD[1] - ROAD[0], 0, GROUND - 0.05, 6, '#4a4e57');            // asphalt
+  for (const [z0, z1] of [[3.4, ROAD[0]], [ROAD[1], 8.6]])                          // sidewalks
+    box(city, L2, 0.18, z1 - z0, 0, GROUND - 0.01, (z0 + z1) / 2, '#d8d3c8');
+  box(city, 10.5, 0.14, 9, 0.25, GROUND - 0.03, -0.5, '#cfc8ba');                    // plaza
+  for (let x = -LAND + 0.8; x < LAND; x += 1.6)                                      // lane dashes
+    if (Math.abs(x) > 1.4) box(city, 0.8, 0.012, 0.08, x, GROUND + 0.006, 6, '#f2efe6');
+  for (let z = ROAD[0] + 0.25; z < ROAD[1]; z += 0.4)                                // crosswalk
+    box(city, 2.2, 0.012, 0.22, 0, GROUND + 0.006, z, '#f2efe6');
+
+  // neighbouring buildings (kept out of the slab's sliding path)
+  const BLD = [
+    [-9, -9, 5, 5, 3.4, '#c9b8a3'], [-9.5, -1, 4, 4, 2.4, '#a7b5c4'], [-1, -9.5, 4, 4, 2.8, '#d4c2b0'],
+    [8, -8, 4, 5, 2.2, '#b9a6b8'], [9, -1.5, 3.5, 3.5, 2.4, '#c7c0a2'],
+    [-8, 10.6, 5, 3, 1.5, '#d9a58f'], [4.5, 10.6, 5, 3, 1.3, '#9fb7a5'], [10.5, 10.6, 3, 3, 1.8, '#e0c38c']
+  ];
+  for (const [x, z, w, d, h, c] of BLD) {
+    box(city, w, h, d, x, GROUND + h / 2, z, c);
+    box(city, w + 0.12, 0.12, d + 0.12, x, GROUND + h + 0.06, z, '#7b7468');
+    if (h < 2) facade(x, GROUND + 0.55, z, w, d, { winH: 0.65, step: 1.2, maxW: 0.9 });   // shopfronts
+    else for (let y = GROUND + 0.5; y < GROUND + h - 0.3; y += 0.6) facade(x, y, z, w, d);
+  }
+
+  // trees
+  const tree = (x, z, s = 1) => {
+    box(city, 0.14 * s, 0.5 * s, 0.14 * s, x, GROUND + 0.25 * s, z, '#6d4c35');
+    mesh(city, canopyGeo, lam(pick(['#4f9a4a', '#5fae56', '#3f8a46']), true), x, GROUND + 0.8 * s, z, 0.5 * s);
+  };
+  for (const x of [-11, -4.5, -1.8, 1.8, 8.3, 12]) tree(x, 9.1, rand(0.9, 1.2));
+  for (const [x, z] of [[-6.6, -5], [6.6, -4], [4.5, -11.3], [-11.6, 4], [11.6, 2.6], [-5, -11.6], [11.5, -11.5], [-11.8, -4.5], [6.5, 1.8], [-6.2, 2]])
+    tree(x, z, rand(0.9, 1.3));
+
+  // street lamps
+  for (const x of [-10, -5.5, 5.5, 10]) {
+    box(city, 0.07, 1.2, 0.07, x, GROUND + 0.6, 4.4, '#3b3f47');
+    box(city, 0.35, 0.06, 0.12, x, GROUND + 1.2, 4.55, '#3b3f47');
+  }
+}
+
+// ---------- cars ----------
+const CAR_COLORS = ['#e63946', '#f4a261', '#2a9d8f', '#264653', '#e9c46a', '#f8f8f8', '#457b9d', '#8d99ae', '#6a4c93'];
+function makeCar() {
+  const g = new THREE.Group();
+  const bus = Math.random() < 0.12, taxi = !bus && Math.random() < 0.15;
+  const L = bus ? 2.4 : 1.15, col = bus ? '#f2b134' : taxi ? '#ffcc1a' : pick(CAR_COLORS);
+  box(g, L, 0.3, 0.6, 0, 0.3, 0, col);
+  if (bus) {
+    box(g, L - 0.05, 0.4, 0.6, 0, 0.65, 0, col);
+    box(g, L - 0.4, 0.17, 0.62, 0.08, 0.68, 0, '#2f4a6e');
+  } else {
+    box(g, 0.62, 0.24, 0.54, -0.06, 0.57, 0, '#2f4a6e');
+    box(g, 0.56, 0.05, 0.56, -0.06, 0.71, 0, col);
+    if (taxi) box(g, 0.2, 0.08, 0.12, -0.06, 0.77, 0, '#222');
+  }
+  box(g, 0.04, 0.08, 0.12, L / 2, 0.32, 0.18, '#fff6d0');
+  box(g, 0.04, 0.08, 0.12, L / 2, 0.32, -0.18, '#fff6d0');
+  for (const sx of [-1, 1]) for (const sz of [-1, 1])
+    mesh(g, wheelGeo, '#1f1f24', sx * (L / 2 - 0.26), 0.13, sz * 0.28);
+  return g;
+}
+const lanes = [{ z: 5.35, dir: 1, speed: 3.4, t: 0 }, { z: 6.65, dir: -1, speed: 2.9, t: 1.2 }];
+const cars = [];
+function addCar(lane, x) {
+  const g = makeCar();
+  g.position.set(x, GROUND, lane.z);
+  g.rotation.y = lane.dir > 0 ? 0 : Math.PI;
+  city.add(g);
+  cars.push({ g, lane });
+}
+
+// ---------- people ----------
+const SHIRTS = ['#e76f51', '#2a9d8f', '#e9c46a', '#f4f1de', '#3d5a80', '#d62828', '#8338ec', '#ff8fab', '#06d6a0'];
+const PANTS = ['#2b2d42', '#3d5a80', '#5c4d3c', '#222222', '#6b705c'];
+const SKIN = ['#f1c27d', '#e0ac69', '#c68642', '#8d5524', '#ffdbac'];
+function makePerson() {
+  const g = new THREE.Group(), legs = [], pants = pick(PANTS);
+  for (const s of [-1, 1]) {
+    const hip = new THREE.Group();
+    hip.position.set(0, 0.22, s * 0.045);
+    box(hip, 0.07, 0.22, 0.07, 0, -0.11, 0, pants);
+    g.add(hip); legs.push(hip);
+  }
+  const body = new THREE.Group();
+  box(body, 0.13, 0.24, 0.2, 0, 0.34, 0, pick(SHIRTS));
+  mesh(body, sphereGeo, pick(SKIN), 0, 0.53, 0, 0.075);
+  if (Math.random() < 0.3) box(body, 0.16, 0.05, 0.16, 0, 0.6, 0, pick(PANTS));   // hat
+  g.add(body);
+  return { g, legs, body, ph: Math.random() * 6 };
+}
+const walkers = [];
+const PATHS = [3.85, 4.2, 7.8, 8.15];   // sidewalk tracks
+function addWalker(x) {
+  const p = makePerson();
+  p.dir = Math.random() < 0.5 ? 1 : -1;
+  p.speed = rand(0.55, 0.95);
+  p.g.position.set(x ?? -p.dir * LAND, GROUND + 0.08, pick(PATHS) + rand(-0.06, 0.06));
+  p.g.rotation.y = p.dir > 0 ? 0 : Math.PI;
+  city.add(p.g);
+  walkers.push(p);
+}
+let walkerTimer = 0;
+// fill the street so it's lively from the first frame
+for (const lane of lanes) for (let x = -LAND + 2; x < LAND - 2; x += rand(4.5, 8)) addCar(lane, x);
+for (let i = 0; i < 12; i++) addWalker(rand(-LAND + 1, LAND - 1));
+
+// ---------- the lobby (ground floor of our tower) ----------
+const PED_H = H / 2 - GROUND;
+const lobbyMat = new THREE.MeshLambertMaterial();
+const pedestal = new THREE.Mesh(unitBox, lobbyMat);
+pedestal.scale.set(BASE, PED_H, BASE);
+pedestal.position.set(0, GROUND + PED_H / 2, 0);
+scene.add(pedestal);
+facade(0, GROUND + 0.6, 0, BASE, BASE, { winH: 1.0, step: 1.05, maxW: 0.85 });   // glass storefront
+facade(0, GROUND + 1.75, 0, BASE, BASE);
+facade(0, GROUND + 2.35, 0, BASE, BASE);
+box(scene, BASE + 0.1, 0.06, 0.45, 0, GROUND + 1.22, BASE / 2 + 0.22, '#c8553d');  // awnings
+box(scene, 0.45, 0.06, BASE + 0.1, BASE / 2 + 0.22, GROUND + 1.22, 0, '#c8553d');
+const STATIC = [glass.count, balc.count, rail.count];
+
+// ---------- floors ----------
+let baseHue = Math.random() * 360;
+const colorFor = lvl => new THREE.Color().setHSL(((baseHue + lvl * 5) % 360) / 360, 0.5, 0.64);
+
+function slab(lvl, x, z, w, d) {
+  const m = new THREE.Mesh(unitBox, new THREE.MeshLambertMaterial({ color: colorFor(lvl) }));
+  m.scale.set(w, H, d);
+  m.position.set(x, lvl * H, z);
+  scene.add(m);
+  return m;
+}
+function disposeMesh(m) { m.parent?.remove(m); m.material.dispose?.(); }
+
+// ---------- sky life: clouds, birds, planes ----------
+const skyObjs = [];
+const cloudMat = () => new THREE.MeshLambertMaterial({ color: '#ffffff', transparent: true, opacity: 0, emissive: '#dfe8f5', emissiveIntensity: 0.35 });
+function makeCloud() {
+  const g = new THREE.Group(), mat = cloudMat(), n = 4 + (Math.random() * 3 | 0), len = rand(2.5, 5);
+  for (let i = 0; i < n; i++) {
+    const s = rand(0.6, 1.2) * (1 - Math.abs(i / (n - 1) - 0.5));
+    const m = mesh(g, sphereGeo, mat, (i / (n - 1) - 0.5) * len, rand(-0.1, 0.25), rand(-0.4, 0.4), 1);
+    m.scale.set(s + 0.5, (s + 0.5) * 0.62, s + 0.5);
+  }
+  g.userData.mat = mat;
+  return g;
+}
+function makeBird() {
+  const g = new THREE.Group(), wings = [];
+  box(g, 0.26, 0.08, 0.09, 0, 0, 0, '#2b2b36');
+  box(g, 0.08, 0.06, 0.06, 0.15, 0.03, 0, '#2b2b36');
+  for (const s of [-1, 1]) {
+    const pivot = new THREE.Group();
+    box(pivot, 0.14, 0.025, 0.42, 0, 0, s * 0.21, '#3a3a48');
+    g.add(pivot); wings.push([pivot, s]);
+  }
+  g.userData = { wings, ph: Math.random() * 6 };
+  return g;
+}
+const TAILS = ['#d62828', '#1d3557', '#2a9d8f', '#f77f00'];
+const trailMat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.4 });
+function makePlane() {
+  const g = new THREE.Group(), tail = pick(TAILS);
+  mesh(g, fuselageGeo, '#f5f5f5', 0, 0, 0);
+  box(g, 0.55, 0.05, 2.6, 0.1, -0.03, 0, '#e3e6ea');
+  box(g, 0.4, 0.45, 0.05, -1.05, 0.25, 0, tail);
+  box(g, 0.3, 0.04, 0.9, -1.05, 0.02, 0, '#e3e6ea');
+  box(g, 1.6, 0.05, 0.33, 0.1, 0.06, 0, '#2f4a6e');   // window stripe hint
+  const tr = new THREE.Mesh(unitBox, trailMat);
+  tr.scale.set(8, 0.06, 0.06); tr.position.set(-5.3, 0, 0);
+  g.add(tr);
+  return g;
+}
+
+// Clouds drift straight across the screen; birds and planes fly along the city's diagonal axes,
+// which is how things read best from an isometric angle.
+const AXES = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, -1)];
+function launch(obj, kind, { vec, speed, back, yFrac, u }) {
+  const halfW = cam.right / cam.zoom, halfH = cam.top / cam.zoom;
+  const Y = camY + (yFrac * halfH - back * Math.sin(ELEV)) / Math.cos(ELEV);
+  const mid = new THREE.Vector3().addScaledVector(HORIZ, -back).setY(Y);
+  const side = Math.abs(vec.dot(RIGHT));                // screen-x travelled per world unit
+  const L = (halfW + 5) / side;
+  let maxD = 2 * L;
+  if (u !== undefined) {                                 // start already on screen (clouds)
+    mid.addScaledVector(RIGHT, u);
+    obj.position.copy(mid);
+    maxD = (halfW + 9 - u * Math.sign(vec.dot(RIGHT))) / side;
+  } else obj.position.copy(mid).addScaledVector(vec, -L);
+  obj.rotation.y = Math.atan2(-vec.z, vec.x);
+  scene.add(obj);
+  skyObjs.push({ obj, kind, vec, speed, maxD, d: 0, t: 0 });
+}
+const skyTimer = { cloud: 0, bird: 2, plane: 4 };
+function spawnSky(dt, lvl) {
+  const halfW = cam.right / cam.zoom;
+  const live = k => skyObjs.filter(o => o.kind === k).length;
+  if (lvl >= STAGE.clouds && (skyTimer.cloud -= dt) <= 0) {
+    skyTimer.cloud = rand(1.2, 3.2);
+    if (live('cloud') < 9) {
+      const vec = RIGHT.clone().multiplyScalar(Math.random() < 0.5 ? 1 : -1);
+      launch(makeCloud(), 'cloud', { vec, speed: rand(0.5, 1.1), back: rand(6, 22), yFrac: rand(-0.4, 1.1), u: rand(-halfW - 3, halfW + 3) });
+    }
+  }
+  if (lvl >= STAGE.birds && (skyTimer.bird -= dt) <= 0) {
+    skyTimer.bird = rand(3, 7);
+    const flock = new THREE.Group(), n = 3 + (Math.random() * 5 | 0);
+    for (let i = 0; i < n; i++) {
+      const b = makeBird(), k = Math.ceil(i / 2), s = i % 2 ? 1 : -1;
+      b.position.set(-k * 0.5, rand(-0.1, 0.1), s * k * 0.45);
+      flock.add(b);
+    }
+    launch(flock, 'birds', { vec: pick(AXES), speed: rand(2.2, 3.2), back: rand(2, 10), yFrac: rand(-0.3, 0.7) });
+  }
+  if (lvl >= STAGE.planes && (skyTimer.plane -= dt) <= 0) {
+    skyTimer.plane = rand(6, 12);
+    launch(makePlane(), 'plane', { vec: pick(AXES), speed: rand(6.5, 9), back: rand(10, 26), yFrac: rand(0.2, 0.8) });
+  }
+}
+function updateSky(dt) {
+  const halfH = cam.top / cam.zoom;
+  for (let i = skyObjs.length - 1; i >= 0; i--) {
+    const o = skyObjs[i], p = o.obj.position;
+    o.t += dt; o.d += o.speed * dt;
+    p.addScaledVector(o.vec, o.speed * dt);
+    if (o.kind === 'cloud') o.obj.userData.mat.opacity = Math.min(0.92, o.t / 1.5);
+    if (o.kind === 'birds') {
+      p.y += Math.sin(o.t * 1.3) * 0.004;
+      for (const b of o.obj.children) for (const [w, s] of b.userData.wings)
+        w.rotation.x = s * (0.25 + Math.sin(o.t * 11 + b.userData.ph) * 0.65);
+    }
+    const sy = (p.y - camY) * Math.cos(ELEV) - p.dot(HORIZ) * Math.sin(ELEV);
+    if (o.d > o.maxD || sy < -halfH - 10) removeSky(i);
+  }
+}
+function removeSky(i) {
+  const o = skyObjs[i];
+  scene.remove(o.obj);
+  o.obj.userData.mat?.dispose();
+  skyObjs.splice(i, 1);
+}
+
+// ---------- state ----------
+let state = 'idle';     // idle | play | over
+let stack, cur, debris = [], rings = [], combo = 0;
+const top = () => stack[stack.length - 1];
+
+function reset() {
+  if (stack) stack.slice(1).forEach(s => disposeMesh(s.mesh));
+  if (cur) disposeMesh(cur.mesh);
+  debris.forEach(d => disposeMesh(d.mesh)); debris = [];
+  rings.forEach(r => { scene.remove(r.line); r.line.material.dispose(); }); rings = [];
+  while (skyObjs.length) removeSky(skyObjs.length - 1);
+  [glass.count, balc.count, rail.count] = STATIC;
+  baseHue = Math.random() * 360;
+  lobbyMat.color.setHSL(((baseHue + 180) % 360) / 360, 0.18, 0.72);
+  stack = [{ mesh: pedestal, x: 0, z: 0, w: BASE, d: BASE }];
+  cur = null; combo = 0; zoomGoal = 1;
+  setHue(0);
+}
+
+function spawn() {
+  const lvl = stack.length, prev = top();
+  const axis = lvl % 2 ? 'x' : 'z';
+  const c = { axis, x: prev.x, z: prev.z, w: prev.w, d: prev.d, dir: 1, lvl, speed: speedFor(lvl) };
+  c[axis] = prev[axis] - RANGE;
+  c.mesh = slab(lvl, c.x, c.z, c.w, c.d);
+  cur = c;
+}
+
+function place() {
+  const c = cur, prev = top(), ax = c.axis, sk = ax === 'x' ? 'w' : 'd';
+  const size = c[sk];
+  const delta = c[ax] - prev[ax];
+  const ad = Math.abs(delta);
+
+  if (ad >= size) {                         // total miss
+    dropChunk(c.mesh, Math.sign(delta) || 1, ax);
+    cur = null;
+    return gameOver();
+  }
+
+  if (ad <= PERFECT) {                      // perfect
+    c[ax] = prev[ax];
+    combo++;
+    ring(c);
+    if (combo >= 5 && c[sk] < BASE) c[sk] = Math.min(BASE, c[sk] + 0.2);   // streak reward
+    popText(combo > 1 ? `Perfect ×${combo}` : 'Perfect!');
+    tone(520 * Math.pow(1.06, Math.min(combo, 14)), 0.16, 'triangle');
+  } else {                                  // slice the overhang
+    combo = 0;
+    const s = Math.sign(delta);
+    const chunkCenter = c[ax] + s * (size / 2 - ad / 2);
+    c[sk] = size - ad;
+    c[ax] = prev[ax] + delta / 2;
+    const chunk = slab(c.lvl, ax === 'x' ? chunkCenter : c.x, ax === 'z' ? chunkCenter : c.z,
+      ax === 'x' ? ad : c.w, ax === 'z' ? ad : c.d);
+    dropChunk(chunk, s, ax);
+    tone(260, 0.12, 'square', 0.05);
+  }
+
+  c.mesh.position.set(c.x, c.lvl * H, c.z);
+  c.mesh.scale.set(c.w, H, c.d);
+  facade(c.x, c.lvl * H + 0.02, c.z, c.w, c.d,
+    { balcony: c.lvl >= STAGE.balcony && c.lvl % 3 !== 0, parity: c.lvl % 2 });
+  stack.push({ mesh: c.mesh, x: c.x, z: c.z, w: c.w, d: c.d });
+  setScore(stack.length - 1);
+  setHue(c.lvl);
+  if (stack.length > 4) ui.hint.classList.remove('on');
+  spawn();
+}
+
+function dropChunk(m, s, ax) {
+  const v = new THREE.Vector3(); v[ax] = s * 1.6;
+  const spin = new THREE.Vector3(); spin[ax === 'x' ? 'z' : 'x'] = (ax === 'x' ? -s : s) * (1.5 + Math.random() * 2);
+  debris.push({ mesh: m, v, spin });
+}
+
+function ring(c) {
+  const mat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1 });
+  const line = new THREE.LineSegments(unitEdges, mat);
+  line.position.set(c.x, c.lvl * H + H / 2 + 0.01, c.z);
+  line.scale.set(c.w, 0.001, c.d);
+  scene.add(line);
+  rings.push({ line, t: 0, w: c.w, d: c.d });
+}
+
+// ---------- HUD ----------
+function setScore(n) {
+  ui.score.textContent = n;
+  ui.score.classList.remove('bump'); void ui.score.offsetWidth; ui.score.classList.add('bump');
+  setTimeout(() => ui.score.classList.remove('bump'), 150);
+}
+function setBestLabel() { ui.best.textContent = best ? `Best ${best}` : ''; }
+function popText(t) {
+  ui.pop.textContent = t;
+  ui.pop.classList.remove('show'); void ui.pop.offsetWidth; ui.pop.classList.add('show');
+}
+function setHue(lvl) { document.documentElement.style.setProperty('--h', Math.round((baseHue + lvl * 5 + 200) % 360)); }
+
+// ---------- sound ----------
+let ac = null;
+function initAudio() {
+  try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume?.(); } catch { ac = null; }
+}
+function tone(freq, dur, type = 'sine', vol = 0.12) {
+  if (!ac) return;
+  const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime;
+  o.type = type; o.frequency.setValueAtTime(freq, t);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(ac.destination); o.start(t); o.stop(t + dur);
+}
+
+// ---------- flow ----------
+function startGame() {
+  initAudio();
+  reset();
+  state = 'play';
+  ui.start.hidden = true; ui.over.hidden = true; ui.hud.hidden = false;
+  ui.score.textContent = '0'; setBestLabel();
+  ui.hint.classList.add('on');
+  spawn();
+}
+
+function gameOver() {
+  state = 'over';
+  const score = stack.length - 1;
+  const isNew = score > best;
+  if (isNew) { best = score; saveBest(); }
+  ui.final.textContent = score;
+  ui.newBest.hidden = !isNew;
+  ui.overBest.textContent = `Best ${best}`;
+  ui.hint.classList.remove('on');
+  tone(140, 0.45, 'sawtooth', 0.08);
+  // pull back to show the whole building, street included
+  const tall = stack.length * H - GROUND;
+  zoomGoal = Math.min(1, VIEW_H / (tall * Math.cos(ELEV) + 10));
+  setTimeout(() => { if (state === 'over') { ui.hud.hidden = true; ui.over.hidden = false; } }, 700);
+}
+
+$('startBtn').addEventListener('click', startGame);
+$('againBtn').addEventListener('click', startGame);
+
+addEventListener('pointerdown', e => {
+  if (state !== 'play' || e.target.closest('button')) return;
+  e.preventDefault();
+  place();
+}, { passive: false });
+addEventListener('keydown', e => {
+  if ((e.code === 'Space' || e.code === 'Enter') && state === 'play') { e.preventDefault(); place(); }
+});
+
+// ---------- sizing ----------
+let VIEW_H = 16;
+function resize() {
+  const w = innerWidth, h = innerHeight, aspect = w / h;
+  renderer.setSize(w, h, false);
+  VIEW_H = Math.max(15, 13 / aspect);   // keep the whole slide path in view on narrow phones
+  cam.top = VIEW_H / 2; cam.bottom = -VIEW_H / 2;
+  cam.left = -VIEW_H * aspect / 2; cam.right = VIEW_H * aspect / 2;
+  cam.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+const AUTO = location.hash === '#autoplay';   // test aid: plays itself
+if (AUTO) addEventListener('load', () => setTimeout(startGame, 300));
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+function updateStreet(dt, time) {
+  for (const lane of lanes) {
+    if ((lane.t -= dt) <= 0) { lane.t = rand(1.4, 4); addCar(lane, -lane.dir * LAND); }
+  }
+  for (let i = cars.length - 1; i >= 0; i--) {
+    const c = cars[i], p = c.g.position;
+    p.x += c.lane.dir * c.lane.speed * dt;
+    c.g.scale.setScalar(clamp((LAND - Math.abs(p.x)) / 1.2, 0.001, 1));
+    if (c.lane.dir * p.x > LAND) { city.remove(c.g); cars.splice(i, 1); }
+  }
+  if ((walkerTimer -= dt) <= 0 && walkers.length < 16) { walkerTimer = rand(0.6, 1.8); addWalker(); }
+  for (let i = walkers.length - 1; i >= 0; i--) {
+    const w = walkers[i], p = w.g.position;
+    p.x += w.dir * w.speed * dt;
+    const k = time * 7 * w.speed + w.ph;
+    w.legs[0].rotation.z = Math.sin(k) * 0.55;
+    w.legs[1].rotation.z = -Math.sin(k) * 0.55;
+    w.body.position.y = Math.abs(Math.cos(k)) * 0.02;
+    w.g.scale.setScalar(clamp((LAND - Math.abs(p.x)) / 0.4, 0.001, 1));
+    if (w.dir * p.x > LAND) { city.remove(w.g); walkers.splice(i, 1); }
+  }
+}
+
+function frame() {
+  const dt = Math.min(clock.getDelta(), 1 / 20), time = clock.elapsedTime;
+
+  if (state === 'play' && cur) {
+    const prev = top(), ax = cur.axis;
+    cur[ax] += cur.dir * cur.speed * dt;
+    if (cur[ax] > prev[ax] + RANGE) { cur[ax] = prev[ax] + RANGE; cur.dir = -1; }
+    if (cur[ax] < prev[ax] - RANGE) { cur[ax] = prev[ax] - RANGE; cur.dir = 1; }
+    cur.mesh.position[ax] = cur[ax];
+    if (AUTO && Math.abs(cur[ax] - prev[ax]) < (stack.length % 7 ? 0.08 : 0.5)) place();
+  }
+
+  updateStreet(dt, time);
+  spawnSky(dt, stack.length - 1);
+  updateSky(dt);
+
+  for (let i = debris.length - 1; i >= 0; i--) {
+    const d = debris[i], m = d.mesh, p = m.position;
+    if (d.landed) {                               // settle on the street, then shrink away
+      m.scale.multiplyScalar(1 - Math.min(1, dt * 4));
+      if (m.scale.x < 0.03) { disposeMesh(m); debris.splice(i, 1); }
+      continue;
+    }
+    d.v.y -= 24 * dt;
+    p.addScaledVector(d.v, dt);
+    m.rotation.x += d.spin.x * dt;
+    m.rotation.z += d.spin.z * dt;
+    if (p.y < GROUND + H / 2 && Math.abs(p.x) < LAND && Math.abs(p.z) < LAND) {
+      p.y = GROUND + H / 2; d.landed = true; m.rotation.set(0, m.rotation.y, 0);
+    } else if (p.y < camY - 60) { disposeMesh(m); debris.splice(i, 1); }
+  }
+
+  for (let i = rings.length - 1; i >= 0; i--) {
+    const r = rings[i];
+    r.t += dt / 0.55;
+    const k = 1 + r.t * 0.5;
+    r.line.scale.set(r.w * k + r.t * 0.6, 0.001, r.d * k + r.t * 0.6);
+    r.line.material.opacity = Math.max(0, 1 - r.t);
+    if (r.t >= 1) { scene.remove(r.line); r.line.material.dispose(); rings.splice(i, 1); }
+  }
+
+  // camera follows the top of the tower; at game over it eases out to frame the whole building
+  const goalY = state === 'over' ? (stack.length * H + GROUND) / 2 : Math.max(0, stack.length - 1) * H + 1.2;
+  camY += (goalY - camY) * Math.min(1, dt * 4);
+  zoom += (zoomGoal - zoom) * Math.min(1, dt * 3);
+  if (Math.abs(cam.zoom - zoom) > 1e-4) { cam.zoom = zoom; cam.updateProjectionMatrix(); }
+  camTarget.set(0, camY, 0);
+  cam.position.copy(camTarget).addScaledVector(camDir, DIST);
+  cam.lookAt(camTarget);
+  sun.position.set(2, camY + 10, 7); sun.target.position.set(0, camY, 0);
+
+  renderer.render(scene, cam);
+  requestAnimationFrame(frame);
+}
+
+// ---------- boot ----------
+const hot = window.claude?.hot;
+function boot(data = {}) {
+  if (data.best > best) { best = data.best; saveBest(); }
+  reset();
+  if (best) ui.start.querySelector('p').textContent += ` Best: ${best}.`;
+  requestAnimationFrame(frame);
+}
+hot?.snapshot?.(() => ({ best }));
+hot?.ready ? hot.ready(boot) : boot(hot?.data ?? {});
