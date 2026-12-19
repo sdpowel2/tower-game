@@ -7,7 +7,7 @@ const RANGE = 5;          // how far the slab travels each side
 const PERFECT = 0.12;     // snap tolerance for a perfect drop
 const GROUND = -2.4;      // street level (the lobby fills the space up to floor 0)
 const LAND = 12.5;        // half-size of the city block diorama
-const STAGE = { balcony: 5, clouds: 8, birds: 14, planes: 22 };   // floor where each appears
+const STAGE = { balcony: 5, clouds: 8, birds: 14, planes: 22, dusk: 25, night: 60 };   // floor where each appears
 const speedFor = lvl => Math.min(2.8 + (lvl - 1) * 0.13, 10);
 
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -42,7 +42,8 @@ const camDir = HORIZ.clone().multiplyScalar(Math.cos(ELEV)).setY(Math.sin(ELEV))
 const camTarget = new THREE.Vector3();
 let camY = 0, zoom = 1, zoomGoal = 1;
 
-scene.add(new THREE.HemisphereLight(0xffffff, 0x3a4660, 1.25));
+const hemi = new THREE.HemisphereLight(0xffffff, 0x3a4660, 1.25);
+scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xffffff, 2.1);
 sun.position.set(2, 10, 7);          // lights top most, +z face medium, +x face darkest
 scene.add(sun, sun.target);
@@ -97,7 +98,7 @@ function put(im, x, y, z, sx, sy, sz, color) {
 }
 const GLASS = ['#2f4a6e', '#3b5c85', '#4d6f99', '#27405f', '#5b7fa8'];
 const LIT = ['#ffe39a', '#ffd27a', '#fff0c2'];
-const winColor = () => Math.random() < 0.16 ? pick(LIT) : pick(GLASS);
+const winColor = (lit = 0.16) => Math.random() < lit ? pick(LIT) : pick(GLASS);
 
 // Windows on the two faces the camera sees (+x and +z). Optional balconies under every other window.
 function facade(cx, cy, cz, w, d, o = {}) {
@@ -111,7 +112,7 @@ function facade(cx, cy, cz, w, d, o = {}) {
       : put(im, cx + along, y, cz + f.half + out, sAlong, sy, sOut, col);
     for (let i = 0; i < count; i++) {
       const t = -f.len / 2 + sp * (i + 0.5);
-      at(0.012, t, cy, 0.03, ww, winH, glass, o.color ?? winColor());
+      at(0.012, t, cy, 0.03, ww, winH, glass, o.color ?? winColor(o.lit));
       if (o.balcony && ww > 0.15 && i % 2 === o.parity) {
         const by = cy - winH / 2 - 0.02;
         at(0.13, t, by, 0.26, ww + 0.18, 0.05, balc, '#ece7dc');
@@ -295,6 +296,11 @@ function makePlane() {
   box(g, 0.4, 0.45, 0.05, -1.05, 0.25, 0, tail);
   box(g, 0.3, 0.04, 0.9, -1.05, 0.02, 0, '#e3e6ea');
   box(g, 1.6, 0.05, 0.33, 0.1, 0.06, 0, '#2f4a6e');   // window stripe hint
+  const blink = [['#ff3b3b', 1.3], ['#3bff6a', -1.3]].map(([c, z]) => {     // wingtip nav lights
+    const m = new THREE.Mesh(unitBox, new THREE.MeshBasicMaterial({ color: c }));
+    m.scale.setScalar(0.09); m.position.set(0.05, 0, z); g.add(m); return m;
+  });
+  g.userData.blink = blink;
   const tr = new THREE.Mesh(unitBox, trailMat);
   tr.scale.set(8, 0.06, 0.06); tr.position.set(-5.3, 0, 0);
   g.add(tr);
@@ -326,12 +332,12 @@ function spawnSky(dt, lvl) {
   const live = k => skyObjs.filter(o => o.kind === k).length;
   if (lvl >= STAGE.clouds && (skyTimer.cloud -= dt) <= 0) {
     skyTimer.cloud = rand(1.2, 3.2);
-    if (live('cloud') < 9) {
+    if (live('cloud') < 9 && Math.random() > nightFor(lvl) * 0.85) {   // clouds thin out up high
       const vec = RIGHT.clone().multiplyScalar(Math.random() < 0.5 ? 1 : -1);
       launch(makeCloud(), 'cloud', { vec, speed: rand(0.5, 1.1), back: rand(6, 22), yFrac: rand(-0.4, 1.1), u: rand(-halfW - 3, halfW + 3) });
     }
   }
-  if (lvl >= STAGE.birds && (skyTimer.bird -= dt) <= 0) {
+  if (lvl >= STAGE.birds && lvl < STAGE.night && (skyTimer.bird -= dt) <= 0) {
     skyTimer.bird = rand(3, 7);
     const flock = new THREE.Group(), n = 3 + (Math.random() * 5 | 0);
     for (let i = 0; i < n; i++) {
@@ -353,6 +359,7 @@ function updateSky(dt) {
     o.t += dt; o.d += o.speed * dt;
     p.addScaledVector(o.vec, o.speed * dt);
     if (o.kind === 'cloud') o.obj.userData.mat.opacity = Math.min(0.92, o.t / 1.5);
+    if (o.kind === 'plane') o.obj.userData.blink.forEach(m => (m.visible = (o.t % 1) < 0.5));
     if (o.kind === 'birds') {
       p.y += Math.sin(o.t * 1.3) * 0.004;
       for (const b of o.obj.children) for (const [w, s] of b.userData.wings)
@@ -431,7 +438,7 @@ function place() {
   c.mesh.position.set(c.x, c.lvl * H, c.z);
   c.mesh.scale.set(c.w, H, c.d);
   facade(c.x, c.lvl * H + 0.02, c.z, c.w, c.d,
-    { balcony: c.lvl >= STAGE.balcony && c.lvl % 3 !== 0, parity: c.lvl % 2 });
+    { balcony: c.lvl >= STAGE.balcony && c.lvl % 3 !== 0, parity: c.lvl % 2, lit: 0.16 + 0.5 * nightFor(c.lvl) });
   stack.push({ mesh: c.mesh, x: c.x, z: c.z, w: c.w, d: c.d });
   setScore(stack.length - 1);
   setHue(c.lvl);
@@ -465,7 +472,47 @@ function popText(t) {
   ui.pop.textContent = t;
   ui.pop.classList.remove('show'); void ui.pop.offsetWidth; ui.pop.classList.add('show');
 }
-function setHue(lvl) { document.documentElement.style.setProperty('--h', Math.round((baseHue + lvl * 5 + 200) % 360)); }
+function setHue(lvl) {
+  document.documentElement.style.setProperty('--h', Math.round((baseHue + lvl * 5 + 200) % 360));
+  nightGoal = nightFor(lvl);
+  $('night').style.opacity = nightGoal;
+}
+
+// ---------- night: the sky darkens and stars come out as the tower climbs ----------
+const nightFor = lvl => clamp((lvl - STAGE.dusk) / (STAGE.night - STAGE.dusk), 0, 1);
+let night = 0, nightGoal = 0, starsDrawn = false;
+const starCv = $('stars'), sctx = starCv.getContext('2d');
+const STARS = Array.from({ length: 240 }, () => ({
+  x: Math.random(), y: Math.random(), r: Math.random() ** 3 * 1.5 + 0.5,
+  ph: Math.random() * 6, sp: rand(0.8, 3), depth: rand(0.2, 1)
+}));
+function drawStars(time) {
+  const dpr = Math.min(devicePixelRatio, 2), w = innerWidth, h = innerHeight;
+  if (starCv.width !== w * dpr || starCv.height !== h * dpr) { starCv.width = w * dpr; starCv.height = h * dpr; }
+  sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  sctx.clearRect(0, 0, w, h);
+  const a = clamp((night - 0.25) / 0.6, 0, 1);
+  starsDrawn = a > 0;
+  if (!starsDrawn) return;
+  sctx.fillStyle = '#fff';
+  for (const s of STARS) {
+    const y = ((s.y * h + camY * 6 * s.depth) % h + h) % h;          // slow parallax as you climb
+    sctx.globalAlpha = a * (0.55 + 0.45 * Math.sin(time * s.sp + s.ph)) * (0.5 + s.depth / 2);
+    sctx.beginPath(); sctx.arc(s.x * w, y, s.r, 0, 7); sctx.fill();
+  }
+  // the moon, with a soft glow
+  const mx = w * 0.8, my = h * 0.2, mr = Math.min(w, h) * 0.06;
+  const glow = sctx.createRadialGradient(mx, my, mr * 0.8, mx, my, mr * 3.5);
+  glow.addColorStop(0, 'rgba(255,248,220,.35)'); glow.addColorStop(1, 'rgba(255,248,220,0)');
+  sctx.globalAlpha = a;
+  sctx.fillStyle = glow; sctx.fillRect(mx - mr * 4, my - mr * 4, mr * 8, mr * 8);
+  sctx.fillStyle = '#f6f1dc'; sctx.beginPath(); sctx.arc(mx, my, mr, 0, 7); sctx.fill();
+  sctx.fillStyle = 'rgba(180,170,140,.35)';
+  for (const [dx, dy, r] of [[-0.3, -0.2, 0.22], [0.25, 0.3, 0.16], [0.35, -0.3, 0.1]]) {
+    sctx.beginPath(); sctx.arc(mx + dx * mr, my + dy * mr, r * mr, 0, 7); sctx.fill();
+  }
+  sctx.globalAlpha = 1;
+}
 
 // ---------- sound ----------
 let ac = null;
@@ -575,6 +622,10 @@ function frame() {
   updateStreet(dt, time);
   spawnSky(dt, stack.length - 1);
   updateSky(dt);
+  night += (nightGoal - night) * Math.min(1, dt * 1.5);
+  hemi.intensity = 1.25 - 0.5 * night;
+  sun.intensity = 2.1 - 0.9 * night;
+  if (night > 0.2 || starsDrawn) drawStars(time);
 
   for (let i = debris.length - 1; i >= 0; i--) {
     const d = debris[i], m = d.mesh, p = m.position;

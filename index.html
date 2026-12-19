@@ -22,7 +22,8 @@ body{
   transition:background 1.2s;
   touch-action:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;
 }
-#stage{position:fixed;inset:0;width:100%;height:100%;display:block}
+#stage,#stars{position:fixed;inset:0;width:100%;height:100%;display:block}
+#night{position:fixed;inset:0;opacity:0;transition:opacity 1.5s;background:linear-gradient(180deg,#02030c 0%,#0a0f2e 55%,#1c2452 100%)}
 #hud{
   position:fixed;left:0;right:0;top:0;pointer-events:none;text-align:center;
   padding:calc(env(safe-area-inset-top) + 22px) 16px 0;
@@ -68,6 +69,8 @@ button:focus-visible{outline:3px solid #fff;outline-offset:4px}
 </style>
 </head>
 <body>
+<div id="night"></div>
+<canvas id="stars"></canvas>
 <canvas id="stage"></canvas>
 
 <div id="hud" hidden>
