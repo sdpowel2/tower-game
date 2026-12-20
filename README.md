@@ -10,6 +10,9 @@ A one-tap 3D tower stacking game for phones.
   - **3 in a row:** wider floor, grows the slab on both sides.
   - **6 in a row:** slow-mo, half speed for 6 seconds.
   - **10 in a row:** perfect balance, the next 5 floors land perfectly wherever you tap.
+- Perfects leave trophies on the building, so the zoomed-out view at game over shows your run:
+  a flag on the corner for every perfect, PERFECT banners under each widened floor (3 in a row),
+  sparklers and confetti at 6 in a row, and a glowing floor at 10 in a row.
 - Miss completely and the game ends. Each floor slides in faster than the last.
 
 The tower rises from a little city block: cars and buses drive past, people stroll the sidewalks.

@@ -46,7 +46,7 @@ const HORIZ = new THREE.Vector3(Math.sin(AZIM), 0, Math.cos(AZIM));      // towa
 const RIGHT = new THREE.Vector3(Math.cos(AZIM), 0, -Math.sin(AZIM));     // screen right, flat
 const camDir = HORIZ.clone().multiplyScalar(Math.cos(ELEV)).setY(Math.sin(ELEV));
 const camTarget = new THREE.Vector3();
-let camY = 0, zoom = 1, zoomGoal = 1;
+let camY = 0, zoom = 1, zoomGoal = 1, overY = 0;
 
 const hemi = new THREE.HemisphereLight(0xffffff, 0x3a4660, 1.25);
 scene.add(hemi);
@@ -384,6 +384,139 @@ function removeSky(i) {
   skyObjs.splice(i, 1);
 }
 
+// ---------- perfect trophies: flags, banners, sparklers and glowing floors stay on the tower ----------
+const decor = new THREE.Group();
+scene.add(decor);
+const flags = [], emitters = [];
+let flagCount = 0;
+const FLAG_COLORS = ['#ff4d6d', '#ffd23f', '#3bceac', '#4cc9f0', '#9b5de5', '#f15bb5', '#ff8c42'];
+const SPARK_COLORS = ['#fff6c8', '#ffd23f', '#ffb347', '#ff6b6b', '#4cc9f0', '#b388ff', '#7cf29a'];
+
+// an arm sticking out of a floor corner: dx/dz is the outward direction, tilt is how far it points up
+function arm(x, y, z, dx, dz, tilt, len, color) {
+  const g = new THREE.Group(), a = new THREE.Group();
+  g.position.set(x, y, z);
+  g.rotation.y = Math.atan2(-dz, dx);
+  a.rotation.z = tilt;
+  g.add(a);
+  box(a, len, 0.04, 0.04, len / 2, 0, 0, color);
+  decor.add(g);
+  const tip = new THREE.Vector3(x + dx * Math.cos(tilt) * len, y + Math.sin(tilt) * len, z + dz * Math.cos(tilt) * len);
+  return { a, tip };
+}
+
+function addFlag(c) {
+  const n = flagCount++, alongX = n % 2 === 0;         // alternate so stacked flags don't clash
+  const { a } = arm(c.x + c.w / 2, c.lvl * H + 0.05, c.z + c.d / 2, alongX ? 1 : 0, alongX ? 0 : 1, 0.55, 1.05, '#eeeeee');
+  box(a, 0.1, 0.1, 0.1, 1.07, 0, 0, '#ffd23f');                      // gold finial
+  const pivot = new THREE.Group();
+  pivot.position.set(0.7, 0, 0);
+  box(pivot, 0.62, 0.38, 0.025, 0, -0.21, 0, FLAG_COLORS[n % FLAG_COLORS.length]);
+  a.add(pivot);
+  flags.push({ pivot, ph: Math.random() * 6 });
+}
+
+let bannerMat;
+function addBanners(c) {
+  if (!bannerMat) {
+    const cv = document.createElement('canvas'), x = cv.getContext('2d');
+    cv.width = 512; cv.height = 128;
+    x.fillStyle = '#d62839'; x.fillRect(0, 0, 512, 128);
+    x.strokeStyle = '#ffd23f'; x.lineWidth = 10; x.strokeRect(10, 10, 492, 108);
+    x.fillStyle = '#ffffff'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.font = '76px "Archivo Black", "Arial Black", sans-serif';
+    x.fillText('PERFECT', 256, 68);
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    bannerMat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide });
+  }
+  const plane = new THREE.PlaneGeometry(1, 1);
+  for (const [len, px, pz, ry] of [[c.w, 0, c.d / 2 + 0.06, 0], [c.d, c.w / 2 + 0.06, 0, Math.PI / 2]]) {
+    const bw = Math.min(len * 0.85, 2.8), bh = bw / 4;
+    const m = new THREE.Mesh(plane, bannerMat);
+    m.scale.set(bw, bh, 1);
+    m.rotation.y = ry;
+    m.position.set(c.x + px, c.lvl * H - H / 2 - bh / 2 - 0.02, c.z + pz);   // hangs under the overhang
+    decor.add(m);
+  }
+}
+
+function addSparklers(c) {
+  const y = c.lvl * H;
+  for (const [sx, sz] of [[1, -1], [-1, 1], [1, 1]]) {
+    const dx = sx * Math.SQRT1_2, dz = sz * Math.SQRT1_2;
+    const { tip } = arm(c.x + sx * c.w / 2, y, c.z + sz * c.d / 2, dx, dz, 0.9, 0.45, '#5b5b66');
+    emitters.push({ tip, dx, dz, acc: 0 });
+  }
+  burst(c.x, y + 0.5, c.z, 260);
+}
+
+const glowMat = new THREE.MeshBasicMaterial({ color: '#ffd84d', transparent: true, opacity: 0.25, blending: THREE.AdditiveBlending, depthWrite: false });
+function addGlow(c) {
+  c.mesh.material.emissive.set('#ffc23a');
+  c.mesh.material.emissiveIntensity = 0.65;
+  const halo = new THREE.Mesh(unitBox, glowMat);
+  halo.scale.set(c.w + 0.35, H + 0.2, c.d + 0.35);
+  halo.position.set(c.x, c.lvl * H, c.z);
+  decor.add(halo);
+  burst(c.x, c.lvl * H + 0.5, c.z, 400);
+}
+
+// particles: sparks and confetti share one pool
+const PMAX = 3000;
+const pPos = new Float32Array(PMAX * 3).fill(-9999), pCol = new Float32Array(PMAX * 3);
+const pVel = new Float32Array(PMAX * 3), pLife = new Float32Array(PMAX), pGrav = new Float32Array(PMAX), pDrag = new Float32Array(PMAX);
+const pGeo = new THREE.BufferGeometry();
+pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+pGeo.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
+const points = new THREE.Points(pGeo, new THREE.PointsMaterial({
+  size: 4 * Math.min(devicePixelRatio, 2), sizeAttenuation: false, vertexColors: true, depthWrite: false
+}));
+points.frustumCulled = false;
+scene.add(points);
+let pNext = 0;
+function particle(x, y, z, vx, vy, vz, life, grav, drag, color) {
+  const i = pNext; pNext = (pNext + 1) % PMAX;
+  pPos.set([x, y, z], i * 3); pVel.set([vx, vy, vz], i * 3);
+  tmpC.set(color); pCol.set([tmpC.r, tmpC.g, tmpC.b], i * 3);
+  pLife[i] = life; pGrav[i] = grav; pDrag[i] = drag;
+}
+function burst(x, y, z, n) {          // confetti
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = rand(2, 6);
+    particle(x, y, z, Math.cos(a) * s, rand(2, 7), Math.sin(a) * s, rand(1.8, 3), 4, 1.6, pick(FLAG_COLORS));
+  }
+}
+function updateTrophies(dt, time) {
+  for (const f of flags) f.pivot.rotation.x = Math.sin(time * 4 + f.ph) * 0.35;
+  glowMat.opacity = 0.2 + 0.1 * Math.sin(time * 3);
+  for (const e of emitters) {
+    e.acc += dt * 45;
+    for (; e.acc >= 1; e.acc--) {
+      const s = rand(0.6, 2.2);
+      particle(e.tip.x, e.tip.y, e.tip.z, e.dx * s + rand(-0.8, 0.8), rand(0.8, 3), e.dz * s + rand(-0.8, 0.8),
+        rand(0.35, 0.9), 6, 0.5, pick(SPARK_COLORS));
+    }
+  }
+  for (let i = 0; i < PMAX; i++) {
+    if (pLife[i] <= 0) continue;
+    const k = i * 3;
+    if ((pLife[i] -= dt) <= 0) { pPos[k + 1] = -9999; continue; }
+    const drag = Math.max(0, 1 - pDrag[i] * dt);
+    pVel[k] *= drag; pVel[k + 2] *= drag;
+    pVel[k + 1] = pVel[k + 1] * drag - pGrav[i] * dt;
+    pPos[k] += pVel[k] * dt; pPos[k + 1] += pVel[k + 1] * dt; pPos[k + 2] += pVel[k + 2] * dt;
+  }
+  pGeo.attributes.position.needsUpdate = true;
+  pGeo.attributes.color.needsUpdate = true;
+}
+function clearTrophies() {
+  decor.clear();
+  flags.length = 0; emitters.length = 0; flagCount = 0;
+  pLife.fill(0);
+  for (let i = 1; i < PMAX * 3; i += 3) pPos[i] = -9999;
+}
+
 // ---------- state ----------
 let state = 'idle';     // idle | play | over
 let stack, cur, debris = [], rings = [], combo = 0;
@@ -396,6 +529,7 @@ function reset() {
   debris.forEach(d => disposeMesh(d.mesh)); debris = [];
   rings.forEach(r => { scene.remove(r.line); r.line.material.dispose(); }); rings = [];
   while (skyObjs.length) removeSky(skyObjs.length - 1);
+  clearTrophies();
   [glass.count, balc.count, rail.count] = STATIC;
   baseHue = Math.random() * 360;
   lobbyMat.color.setHSL(((baseHue + 180) % 360) / 360, 0.18, 0.72);
@@ -432,6 +566,7 @@ function place() {
     popText(balance ? `Perfect balance · ${balance} left` : 'Perfect balance!');
     sfx.balance(balance);
     ring(c);
+    addFlag(c);
     return land(c);
   }
 
@@ -461,6 +596,10 @@ function place() {
     if (step === 3) sfx.bonus('wide');
     if (step === 6) sfx.bonus('slow');
     if (step === 10) sfx.bonus('balance');
+    addFlag(c);                             // every perfect plants a flag
+    if (step === 3) addBanners(c);
+    if (step === 6) addSparklers(c);
+    if (step === 10) addGlow(c);
   } else {                                  // slice the overhang
     combo = 0;
     const s = Math.sign(delta);
@@ -600,7 +739,9 @@ function gameOver() {
   if (isNew && score > 2) sfx.newBest();
   // pull back to show the whole building, street included
   const tall = stack.length * H - GROUND;
-  zoomGoal = Math.min(1, VIEW_H / (tall * Math.cos(ELEV) + 10));
+  zoomGoal = Math.min(1, 0.56 * VIEW_H / (tall * Math.cos(ELEV) + 3));
+  // centre the tower in the gap between the score (top) and the button (bottom)
+  overY = (stack.length * H + GROUND) / 2 + 0.06 * VIEW_H / (zoomGoal * Math.cos(ELEV));
   setTimeout(() => { if (state === 'over') { ui.hud.hidden = true; ui.over.hidden = false; } }, 700);
 }
 
@@ -683,12 +824,14 @@ function frame() {
     if (cur[ax] < prev[ax] - RANGE) { cur[ax] = prev[ax] - RANGE; cur.dir = 1; }
     cur.mesh.position[ax] = cur[ax];
     // autoplay taps on target, sloppily every 13th floor, and at random during perfect balance
-    if (AUTO && (balance > 0 ? Math.random() < 0.03 : Math.abs(cur[ax] - prev[ax]) < (stack.length % 13 ? 0.08 : 0.5))) place();
+    if (AUTO && stack.length > 31) { if (Math.random() < 0.02) place(); }        // demo run ends around floor 30
+    else if (AUTO && (balance > 0 ? Math.random() < 0.03 : Math.abs(cur[ax] - prev[ax]) < (stack.length % 13 ? 0.08 : 0.5))) place();
   }
 
   updateStreet(dt, time);
   spawnSky(dt, stack.length - 1);
   updateSky(dt);
+  updateTrophies(dt, time);
   audio.update({ level: stack.length - 1, play: state === 'play', over: state === 'over',
     slow: slowT > 0, balance: balance > 0, night }, dt);
   night += (nightGoal - night) * Math.min(1, dt * 1.5);
@@ -723,7 +866,7 @@ function frame() {
   }
 
   // camera follows the top of the tower; at game over it eases out to frame the whole building
-  const goalY = state === 'over' ? (stack.length * H + GROUND) / 2 : Math.max(0, stack.length - 1) * H + 1.2;
+  const goalY = state === 'over' ? overY : Math.max(0, stack.length - 1) * H + 1.2;
   camY += (goalY - camY) * Math.min(1, dt * 4);
   zoom += (zoomGoal - zoom) * Math.min(1, dt * 3);
   if (Math.abs(cam.zoom - zoom) > 1e-4) { cam.zoom = zoom; cam.updateProjectionMatrix(); }
