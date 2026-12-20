@@ -40,6 +40,13 @@ body{
 #tint{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity .5s;box-shadow:inset 0 0 120px 30px rgb(110 190 255 / .55)}
 #tint.on{opacity:1}
 #tint.gold{box-shadow:inset 0 0 120px 30px rgb(255 205 70 / .55)}
+#toggles{position:fixed;top:calc(env(safe-area-inset-top) + 12px);right:calc(env(safe-area-inset-right) + 12px);display:flex;gap:8px;z-index:5}
+#toggles button{width:44px;height:44px;min-height:0;padding:0;margin:0;border-radius:50%;display:grid;place-items:center;color:#fff;background:rgb(255 255 255 / .22);box-shadow:none;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+#toggles button:active{transform:scale(.92);box-shadow:none}
+#toggles svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#toggles .off{display:none}
+#toggles [aria-pressed=false]{opacity:.6}
+#toggles [aria-pressed=false] .off{display:inline}
 .ladder{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;text-align:left;font-size:15px;max-width:30ch;margin:2px 0 4px;opacity:.95}
 .ladder b{font-family:"Archivo Black",sans-serif;font-weight:400}
 #pop{
@@ -92,6 +99,10 @@ button:focus-visible{outline:3px solid #fff;outline-offset:4px}
   <div id="bonus"></div>
 </div>
 <div id="pop"></div>
+<div id="toggles">
+  <button id="musicBtn" type="button" aria-label="Music" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><path class="off" d="M3 3l18 18"/></svg></button>
+  <button id="sfxBtn" type="button" aria-label="Sound effects" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/><path class="off" d="M3 3l18 18"/></svg></button>
+</div>
 <div id="hint">Tap anywhere to drop the floor</div>
 
 <section class="panel" id="start">

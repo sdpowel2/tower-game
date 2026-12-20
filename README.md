@@ -17,7 +17,12 @@ Every floor you land gets windows; from floor 5 balconies appear, then clouds (f
 flocks of birds (floor 14) and airplanes (floor 22) drift by as you climb.
 From floor 25 the sky darkens; by floor 60 it is full night with twinkling stars, a moon and lit windows.
 
-Open `index.html` through any static server (it loads `game.js` and `vendor/three.module.min.js` as ES modules), e.g.
+All sound is synthesised live with Web Audio (`audio.js`), no audio files: a lo-fi track that adds
+drums, hats and melody as you climb (and shifts to night chords after dark, muffles during slow-mo),
+effects for drops, slices, perfects, each bonus, falling pieces and game over, plus street ambience
+and high-altitude wind. The two buttons top-right toggle music and sound effects.
+
+Open `index.html` through any static server (it loads `game.js`, `audio.js` and `vendor/three.module.min.js` as ES modules), e.g.
 `python3 -m http.server` and visit http://localhost:8000. Works as-is on GitHub Pages.
 
 Three.js r170 is vendored under `vendor/` (MIT, see `vendor/three.LICENSE`).

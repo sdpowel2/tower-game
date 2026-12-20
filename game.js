@@ -1,4 +1,7 @@
 import * as THREE from './vendor/three.module.min.js';
+import { createAudio } from './audio.js';
+
+const audio = createAudio(), sfx = audio.sfx;
 
 // ---------- tuning ----------
 const H = 0.6;            // floor height
@@ -348,10 +351,12 @@ function spawnSky(dt, lvl) {
       b.position.set(-k * 0.5, rand(-0.1, 0.1), s * k * 0.45);
       flock.add(b);
     }
+    sfx.birds();
     launch(flock, 'birds', { vec: pick(AXES), speed: rand(2.2, 3.2), back: rand(2, 10), yFrac: rand(-0.3, 0.7) });
   }
   if (lvl >= STAGE.planes && (skyTimer.plane -= dt) <= 0) {
     skyTimer.plane = rand(6, 12);
+    sfx.plane();
     launch(makePlane(), 'plane', { vec: pick(AXES), speed: rand(6.5, 9), back: rand(10, 26), yFrac: rand(0.2, 0.8) });
   }
 }
@@ -425,13 +430,14 @@ function place() {
     c[ax] = prev[ax];
     c.mesh.material.emissiveIntensity = 0;
     popText(balance ? `Perfect balance · ${balance} left` : 'Perfect balance!');
-    tone(660 + (BONUS.balanceFloors - balance) * 60, 0.18, 'triangle');
+    sfx.balance(balance);
     ring(c);
     return land(c);
   }
 
   if (ad >= size) {                         // total miss
     dropChunk(c.mesh, Math.sign(delta) || 1, ax);
+    sfx.fall();
     cur = null;
     return gameOver();
   }
@@ -451,8 +457,10 @@ function place() {
     if (step === 10) { balance = BONUS.balanceFloors; msg += ' · Perfect balance!'; }
     ring(c);
     popText(msg);
-    tone(520 * Math.pow(1.06, Math.min(combo, 14)), 0.16, 'triangle');
-    if (step % 3 === 0 || step === 10) setTimeout(() => tone(1040, 0.25, 'sine', 0.08), 90);
+    sfx.perfect(combo);
+    if (step === 3) sfx.bonus('wide');
+    if (step === 6) sfx.bonus('slow');
+    if (step === 10) sfx.bonus('balance');
   } else {                                  // slice the overhang
     combo = 0;
     const s = Math.sign(delta);
@@ -462,7 +470,8 @@ function place() {
     const chunk = slab(c.lvl, ax === 'x' ? chunkCenter : c.x, ax === 'z' ? chunkCenter : c.z,
       ax === 'x' ? ad : c.w, ax === 'z' ? ad : c.d);
     dropChunk(chunk, s, ax);
-    tone(260, 0.12, 'square', 0.05);
+    sfx.slice(c.lvl);
+    sfx.fall();
   }
 
   land(c);
@@ -565,22 +574,10 @@ function drawStars(time) {
   sctx.globalAlpha = 1;
 }
 
-// ---------- sound ----------
-let ac = null;
-function initAudio() {
-  try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume?.(); } catch { ac = null; }
-}
-function tone(freq, dur, type = 'sine', vol = 0.12) {
-  if (!ac) return;
-  const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime;
-  o.type = type; o.frequency.setValueAtTime(freq, t);
-  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-  o.connect(g).connect(ac.destination); o.start(t); o.stop(t + dur);
-}
-
 // ---------- flow ----------
 function startGame() {
-  initAudio();
+  audio.unlock();
+  sfx.start();
   reset();
   state = 'play';
   ui.start.hidden = true; ui.over.hidden = true; ui.hud.hidden = false;
@@ -599,7 +596,8 @@ function gameOver() {
   ui.newBest.hidden = !isNew;
   ui.overBest.textContent = `Best ${best}`;
   ui.hint.classList.remove('on');
-  tone(140, 0.45, 'sawtooth', 0.08);
+  sfx.gameOver();
+  if (isNew && score > 2) sfx.newBest();
   // pull back to show the whole building, street included
   const tall = stack.length * H - GROUND;
   zoomGoal = Math.min(1, VIEW_H / (tall * Math.cos(ELEV) + 10));
@@ -609,7 +607,20 @@ function gameOver() {
 $('startBtn').addEventListener('click', startGame);
 $('againBtn').addEventListener('click', startGame);
 
+// music / sound toggles
+for (const [id, key] of [['musicBtn', 'music'], ['sfxBtn', 'sfx']]) {
+  const b = $(id);
+  b.setAttribute('aria-pressed', audio.prefs[key]);
+  b.addEventListener('click', () => {
+    audio.unlock();
+    audio.setPref(key, !audio.prefs[key]);
+    b.setAttribute('aria-pressed', audio.prefs[key]);
+    sfx.click();
+  });
+}
+
 addEventListener('pointerdown', e => {
+  audio.unlock();                       // browsers only allow sound after a touch
   if (state !== 'play' || e.target.closest('button')) return;
   e.preventDefault();
   place();
@@ -664,7 +675,7 @@ function frame() {
 
   if (state === 'play' && cur) {
     const prev = top(), ax = cur.axis;
-    if (slowT > 0) { slowT = Math.max(0, slowT - dt); if (!slowT) renderBonus(); }
+    if (slowT > 0) { slowT = Math.max(0, slowT - dt); if (!slowT) { renderBonus(); sfx.slowEnd(); } }
     cur[ax] += cur.dir * cur.speed * (slowT > 0 ? BONUS.slowmo : 1) * dt;
     const bar = ui.bonus.querySelector('.slow i');
     if (bar) bar.style.width = (slowT / BONUS.slowSecs * 100) + '%';
@@ -678,6 +689,8 @@ function frame() {
   updateStreet(dt, time);
   spawnSky(dt, stack.length - 1);
   updateSky(dt);
+  audio.update({ level: stack.length - 1, play: state === 'play', over: state === 'over',
+    slow: slowT > 0, balance: balance > 0, night }, dt);
   night += (nightGoal - night) * Math.min(1, dt * 1.5);
   hemi.intensity = 1.25 - 0.5 * night;
   sun.intensity = 2.1 - 0.9 * night;
@@ -696,6 +709,7 @@ function frame() {
     m.rotation.z += d.spin.z * dt;
     if (p.y < GROUND + H / 2 && Math.abs(p.x) < LAND && Math.abs(p.z) < LAND) {
       p.y = GROUND + H / 2; d.landed = true; m.rotation.set(0, m.rotation.y, 0);
+      sfx.land(clamp(1 - (camY - GROUND) / 30, 0, 1));   // quieter the higher you are
     } else if (p.y < camY - 60) { disposeMesh(m); debris.splice(i, 1); }
   }
 
