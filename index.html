@@ -31,6 +31,17 @@ body{
 #score{font:clamp(56px,16vw,96px)/1 "Archivo Black",Archivo,sans-serif;text-shadow:0 4px 0 rgb(0 0 0 / .18);transition:transform .15s}
 #score.bump{transform:scale(1.12)}
 #best{font-weight:700;font-size:15px;opacity:.8;margin-top:6px}
+#streak{font-weight:700;font-size:14px;margin-top:10px;min-height:17px;text-shadow:0 1px 3px rgb(0 0 0 / .35)}
+#bonus{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:8px;min-height:28px}
+.chip{position:relative;overflow:hidden;font:700 13px/1 Archivo,sans-serif;padding:8px 12px;border-radius:999px;background:rgb(255 255 255 / .22);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.chip i{position:absolute;left:0;bottom:0;height:3px;background:currentColor;opacity:.8}
+.chip.slow{background:#7cc7ff;color:#08324f}
+.chip.gold{background:#ffd34d;color:#5a3b00;box-shadow:0 0 18px rgb(255 211 77 / .7)}
+#tint{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity .5s;box-shadow:inset 0 0 120px 30px rgb(110 190 255 / .55)}
+#tint.on{opacity:1}
+#tint.gold{box-shadow:inset 0 0 120px 30px rgb(255 205 70 / .55)}
+.ladder{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;text-align:left;font-size:15px;max-width:30ch;margin:2px 0 4px;opacity:.95}
+.ladder b{font-family:"Archivo Black",sans-serif;font-weight:400}
 #pop{
   position:fixed;left:50%;top:34%;transform:translate(-50%,0);pointer-events:none;
   font:24px/1 "Archivo Black",sans-serif;letter-spacing:.02em;opacity:0;white-space:nowrap;
@@ -70,12 +81,15 @@ button:focus-visible{outline:3px solid #fff;outline-offset:4px}
 </head>
 <body>
 <div id="night"></div>
+<div id="tint"></div>
 <canvas id="stars"></canvas>
 <canvas id="stage"></canvas>
 
 <div id="hud" hidden>
   <div id="score">0</div>
   <div id="best"></div>
+  <div id="streak"></div>
+  <div id="bonus"></div>
 </div>
 <div id="pop"></div>
 <div id="hint">Tap anywhere to drop the floor</div>
@@ -83,6 +97,12 @@ button:focus-visible{outline:3px solid #fff;outline-offset:4px}
 <section class="panel" id="start">
   <h1>Tower<br>stack</h1>
   <p>Tap to drop each floor. Overhang gets sliced off. Miss completely and it's over.</p>
+  <div class="ladder">
+    <b>1</b><span>perfect: slides a little slower</span>
+    <b>3</b><span>in a row: wider floor</span>
+    <b>6</b><span>in a row: slow-mo</span>
+    <b>10</b><span>in a row: perfect balance, 5 free floors</span>
+  </div>
   <button id="startBtn" type="button">Start</button>
 </section>
 

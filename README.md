@@ -4,7 +4,12 @@ A one-tap 3D tower stacking game for phones.
 
 - Press **Start**. A slab slides back and forth over the tower.
 - Tap anywhere (or press Space) to drop it. Any overhang is sliced off and falls away, so the next floor is smaller.
-- Land within a hair of perfect to keep the full size. A streak of 5+ perfects grows the slab back a little.
+- Land within a hair of perfect to keep the full size, and build a streak for bonuses
+  (the ladder repeats every 10 in a row):
+  - **1 perfect:** the slab slides a little slower while the streak lasts.
+  - **3 in a row:** wider floor, grows the slab on both sides.
+  - **6 in a row:** slow-mo, half speed for 6 seconds.
+  - **10 in a row:** perfect balance, the next 5 floors land perfectly wherever you tap.
 - Miss completely and the game ends. Each floor slides in faster than the last.
 
 The tower rises from a little city block: cars and buses drive past, people stroll the sidewalks.

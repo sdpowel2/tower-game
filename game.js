@@ -9,6 +9,9 @@ const GROUND = -2.4;      // street level (the lobby fills the space up to floor
 const LAND = 12.5;        // half-size of the city block diorama
 const STAGE = { balcony: 5, clouds: 8, birds: 14, planes: 22, dusk: 25, night: 60 };   // floor where each appears
 const speedFor = lvl => Math.min(2.8 + (lvl - 1) * 0.13, 10);
+// perfect-streak bonuses (the ladder repeats every 10 in a row)
+const BONUS = { steady: 0.85, widen: 0.6, maxW: BASE + 0.8, slowmo: 0.45, slowSecs: 6, balanceFloors: 5 };
+const TIERS = [[3, 'wider floor'], [6, 'slow-mo'], [10, 'perfect balance']];
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = a => a[Math.random() * a.length | 0];
@@ -17,7 +20,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 // ---------- DOM ----------
 const $ = id => document.getElementById(id);
 const ui = {
-  hud: $('hud'), score: $('score'), best: $('best'), pop: $('pop'), hint: $('hint'),
+  hud: $('hud'), score: $('score'), best: $('best'), streak: $('streak'), bonus: $('bonus'), tint: $('tint'), pop: $('pop'), hint: $('hint'),
   start: $('start'), over: $('over'), final: $('final'), newBest: $('newBest'), overBest: $('overBest')
 };
 
@@ -379,6 +382,7 @@ function removeSky(i) {
 // ---------- state ----------
 let state = 'idle';     // idle | play | over
 let stack, cur, debris = [], rings = [], combo = 0;
+let slowT = 0, balance = 0;      // slow-mo seconds left, free perfect floors left
 const top = () => stack[stack.length - 1];
 
 function reset() {
@@ -391,7 +395,8 @@ function reset() {
   baseHue = Math.random() * 360;
   lobbyMat.color.setHSL(((baseHue + 180) % 360) / 360, 0.18, 0.72);
   stack = [{ mesh: pedestal, x: 0, z: 0, w: BASE, d: BASE }];
-  cur = null; combo = 0; zoomGoal = 1;
+  cur = null; combo = 0; zoomGoal = 1; slowT = 0; balance = 0;
+  renderBonus();
   setHue(0);
 }
 
@@ -400,7 +405,12 @@ function spawn() {
   const axis = lvl % 2 ? 'x' : 'z';
   const c = { axis, x: prev.x, z: prev.z, w: prev.w, d: prev.d, dir: 1, lvl, speed: speedFor(lvl) };
   c[axis] = prev[axis] - RANGE;
+  if (combo > 0) c.speed *= BONUS.steady;              // any live perfect streak steadies the slide
   c.mesh = slab(lvl, c.x, c.z, c.w, c.d);
+  if (balance > 0) {                                   // golden glow while perfect balance is active
+    c.mesh.material.emissive.set('#ffb800');
+    c.mesh.material.emissiveIntensity = 0.45;
+  }
   cur = c;
 }
 
@@ -409,6 +419,16 @@ function place() {
   const size = c[sk];
   const delta = c[ax] - prev[ax];
   const ad = Math.abs(delta);
+
+  if (balance > 0) {                        // perfect balance: lands perfectly wherever you tap
+    balance--;
+    c[ax] = prev[ax];
+    c.mesh.material.emissiveIntensity = 0;
+    popText(balance ? `Perfect balance · ${balance} left` : 'Perfect balance!');
+    tone(660 + (BONUS.balanceFloors - balance) * 60, 0.18, 'triangle');
+    ring(c);
+    return land(c);
+  }
 
   if (ad >= size) {                         // total miss
     dropChunk(c.mesh, Math.sign(delta) || 1, ax);
@@ -419,10 +439,20 @@ function place() {
   if (ad <= PERFECT) {                      // perfect
     c[ax] = prev[ax];
     combo++;
+    const step = (combo - 1) % 10 + 1;      // position on the repeating bonus ladder
+    let msg = combo > 1 ? `Perfect ×${combo}` : 'Perfect!';
+    if (combo === 1) msg += ' · steady';
+    if (step === 3) {                       // wider floor
+      c.w = Math.min(BONUS.maxW, c.w + BONUS.widen);
+      c.d = Math.min(BONUS.maxW, c.d + BONUS.widen);
+      msg += ' · Wider floor!';
+    }
+    if (step === 6) { slowT = BONUS.slowSecs; msg += ' · Slow-mo!'; }
+    if (step === 10) { balance = BONUS.balanceFloors; msg += ' · Perfect balance!'; }
     ring(c);
-    if (combo >= 5 && c[sk] < BASE) c[sk] = Math.min(BASE, c[sk] + 0.2);   // streak reward
-    popText(combo > 1 ? `Perfect ×${combo}` : 'Perfect!');
+    popText(msg);
     tone(520 * Math.pow(1.06, Math.min(combo, 14)), 0.16, 'triangle');
+    if (step % 3 === 0 || step === 10) setTimeout(() => tone(1040, 0.25, 'sine', 0.08), 90);
   } else {                                  // slice the overhang
     combo = 0;
     const s = Math.sign(delta);
@@ -435,6 +465,10 @@ function place() {
     tone(260, 0.12, 'square', 0.05);
   }
 
+  land(c);
+}
+
+function land(c) {
   c.mesh.position.set(c.x, c.lvl * H, c.z);
   c.mesh.scale.set(c.w, H, c.d);
   facade(c.x, c.lvl * H + 0.02, c.z, c.w, c.d,
@@ -443,6 +477,7 @@ function place() {
   setScore(stack.length - 1);
   setHue(c.lvl);
   if (stack.length > 4) ui.hint.classList.remove('on');
+  renderBonus();
   spawn();
 }
 
@@ -466,6 +501,22 @@ function setScore(n) {
   ui.score.textContent = n;
   ui.score.classList.remove('bump'); void ui.score.offsetWidth; ui.score.classList.add('bump');
   setTimeout(() => ui.score.classList.remove('bump'), 150);
+}
+function renderBonus() {
+  const playing = state === 'play';
+  let line = '';
+  if (playing && combo > 0) {
+    const step = (combo - 1) % 10 + 1;
+    const [at, name] = TIERS.find(([t]) => t > step) ?? [13, TIERS[0][1]];
+    line = `Streak ${combo} · ${name} in ${at - step}`;
+  }
+  ui.streak.textContent = line;
+  const chips = [];
+  if (playing && combo > 0) chips.push('<span class="chip">Steady</span>');
+  if (playing && slowT > 0) chips.push('<span class="chip slow">Slow-mo<i></i></span>');
+  if (playing && balance > 0) chips.push(`<span class="chip gold">Perfect balance ×${balance}</span>`);
+  ui.bonus.innerHTML = chips.join('');
+  ui.tint.className = playing && balance > 0 ? 'on gold' : playing && slowT > 0 ? 'on' : '';
 }
 function setBestLabel() { ui.best.textContent = best ? `Best ${best}` : ''; }
 function popText(t) {
@@ -540,6 +591,7 @@ function startGame() {
 
 function gameOver() {
   state = 'over';
+  renderBonus();
   const score = stack.length - 1;
   const isNew = score > best;
   if (isNew) { best = score; saveBest(); }
@@ -612,11 +664,15 @@ function frame() {
 
   if (state === 'play' && cur) {
     const prev = top(), ax = cur.axis;
-    cur[ax] += cur.dir * cur.speed * dt;
+    if (slowT > 0) { slowT = Math.max(0, slowT - dt); if (!slowT) renderBonus(); }
+    cur[ax] += cur.dir * cur.speed * (slowT > 0 ? BONUS.slowmo : 1) * dt;
+    const bar = ui.bonus.querySelector('.slow i');
+    if (bar) bar.style.width = (slowT / BONUS.slowSecs * 100) + '%';
     if (cur[ax] > prev[ax] + RANGE) { cur[ax] = prev[ax] + RANGE; cur.dir = -1; }
     if (cur[ax] < prev[ax] - RANGE) { cur[ax] = prev[ax] - RANGE; cur.dir = 1; }
     cur.mesh.position[ax] = cur[ax];
-    if (AUTO && Math.abs(cur[ax] - prev[ax]) < (stack.length % 7 ? 0.08 : 0.5)) place();
+    // autoplay taps on target, sloppily every 13th floor, and at random during perfect balance
+    if (AUTO && (balance > 0 ? Math.random() < 0.03 : Math.abs(cur[ax] - prev[ax]) < (stack.length % 13 ? 0.08 : 0.5))) place();
   }
 
   updateStreet(dt, time);
