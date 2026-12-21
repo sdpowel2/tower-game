@@ -15,6 +15,10 @@ const speedFor = lvl => Math.min(2.8 + (lvl - 1) * 0.13, 10);
 // perfect-streak bonuses (the ladder repeats every 10 in a row)
 const BONUS = { steady: 0.85, widen: 0.6, maxW: BASE + 0.8, slowmo: 0.45, slowSecs: 6, balanceFloors: 5 };
 const TIERS = [[3, 'wider floor'], [6, 'slow-mo'], [10, 'perfect balance']];
+// special slabs: glass must land perfectly or it shatters; heavy is never cut, but can topple the tower
+const SPECIAL = { glassFrom: 20, heavyFrom: 15, glass: 0.13, heavy: 0.12, heavyGrow: 0.8, heavyWeight: 4 };
+const HASH = location.hash;
+if (HASH === '#autoplay-special') Object.assign(SPECIAL, { glassFrom: 3, heavyFrom: 2, glass: 0.3, heavy: 0.3 });   // test aid
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = a => a[Math.random() * a.length | 0];
@@ -23,7 +27,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 // ---------- DOM ----------
 const $ = id => document.getElementById(id);
 const ui = {
-  hud: $('hud'), score: $('score'), best: $('best'), streak: $('streak'), bonus: $('bonus'), tint: $('tint'), pop: $('pop'), hint: $('hint'),
+  hud: $('hud'), warn: $('warn'), score: $('score'), best: $('best'), streak: $('streak'), bonus: $('bonus'), tint: $('tint'), pop: $('pop'), hint: $('hint'),
   start: $('start'), over: $('over'), final: $('final'), newBest: $('newBest'), overBest: $('overBest')
 };
 
@@ -44,7 +48,8 @@ const AZIM = Math.PI / 4;
 const DIST = 60;
 const HORIZ = new THREE.Vector3(Math.sin(AZIM), 0, Math.cos(AZIM));      // toward the camera, flat
 const RIGHT = new THREE.Vector3(Math.cos(AZIM), 0, -Math.sin(AZIM));     // screen right, flat
-const camDir = HORIZ.clone().multiplyScalar(Math.cos(ELEV)).setY(Math.sin(ELEV));
+const camDir = new THREE.Vector3();
+let camAz = AZIM, shake = 0;      // camera azimuth (orbits at game over) and shake strength
 const camTarget = new THREE.Vector3();
 let camY = 0, zoom = 1, zoomGoal = 1, overY = 0;
 
@@ -106,14 +111,15 @@ const GLASS = ['#2f4a6e', '#3b5c85', '#4d6f99', '#27405f', '#5b7fa8'];
 const LIT = ['#ffe39a', '#ffd27a', '#fff0c2'];
 const winColor = (lit = 0.16) => Math.random() < lit ? pick(LIT) : pick(GLASS);
 
-// Windows on the two faces the camera sees (+x and +z). Optional balconies under every other window.
+// Windows on all four sides (the game-over orbit sees every face). Optional balconies under every other window.
 function facade(cx, cy, cz, w, d, o = {}) {
   const winH = o.winH ?? 0.3, step = o.step ?? 0.8;
-  for (const f of [{ n: 'x', len: d, half: w / 2 }, { n: 'z', len: w, half: d / 2 }]) {
+  for (const f of [{ n: 'x', len: d, half: w / 2 }, { n: 'z', len: w, half: d / 2 },
+    { n: 'x', len: d, half: -w / 2, neg: 1 }, { n: 'z', len: w, half: -d / 2, neg: 1 }]) {
     const count = f.len < 0.45 ? 0 : Math.max(1, Math.floor(f.len / step));
     if (!count) continue;
     const sp = f.len / count, ww = Math.min(o.maxW ?? 0.42, sp - 0.18);
-    const at = (out, along, y, sOut, sAlong, sy, im, col) => f.n === 'x'
+    const at = (out, along, y, sOut, sAlong, sy, im, col) => (out = f.neg ? -out : out, f.n === 'x')
       ? put(im, cx + f.half + out, y, cz + along, sOut, sy, sAlong, col)
       : put(im, cx + along, y, cz + f.half + out, sAlong, sy, sOut, col);
     for (let i = 0; i < count; i++) {
@@ -259,14 +265,46 @@ const STATIC = [glass.count, balc.count, rail.count];
 let baseHue = Math.random() * 360;
 const colorFor = lvl => new THREE.Color().setHSL(((baseHue + lvl * 5) % 360) / 360, 0.5, 0.64);
 
-function slab(lvl, x, z, w, d) {
-  const m = new THREE.Mesh(unitBox, new THREE.MeshLambertMaterial({ color: colorFor(lvl) }));
+let hazardTex;
+function slab(lvl, x, z, w, d, kind = 'normal') {
+  let mat;
+  if (kind === 'glass') {
+    mat = new THREE.MeshLambertMaterial({ color: '#c4ecff', emissive: '#7cc8ff', emissiveIntensity: 0.3, transparent: true, opacity: 0.45, depthWrite: false });
+  } else if (kind === 'heavy') {
+    mat = new THREE.MeshLambertMaterial({ color: '#4f5661' });
+  } else mat = new THREE.MeshLambertMaterial({ color: colorFor(lvl) });
+  const m = new THREE.Mesh(unitBox, mat);
   m.scale.set(w, H, d);
+  if (kind === 'glass') {                    // bright frame so the glass reads
+    m.add(new THREE.LineSegments(unitEdges, new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.9 })));
+  }
+  if (kind === 'heavy') {                    // steel slab with a hazard-stripe band
+    if (!hazardTex) {
+      const cv = document.createElement('canvas'), x2 = cv.getContext('2d');
+      cv.width = 64; cv.height = 32;
+      x2.fillStyle = '#ffcc1a'; x2.fillRect(0, 0, 64, 32);
+      x2.fillStyle = '#1d1d1f';
+      for (let i = -32; i < 64; i += 32) { x2.beginPath(); x2.moveTo(i, 32); x2.lineTo(i + 16, 32); x2.lineTo(i + 48, 0); x2.lineTo(i + 32, 0); x2.fill(); }
+      hazardTex = new THREE.CanvasTexture(cv);
+      hazardTex.wrapS = THREE.RepeatWrapping; hazardTex.colorSpace = THREE.SRGBColorSpace;
+    }
+    const tex = hazardTex.clone(); tex.repeat.set(Math.max(w, d) * 2.5, 1); tex.needsUpdate = true;
+    const band = new THREE.Mesh(unitBox, new THREE.MeshLambertMaterial({ map: tex }));
+    band.scale.set(1.006, 0.32, 1.006);
+    m.add(band);
+    for (const y of [0.42, -0.42]) {         // darker steel lips top and bottom
+      const lip = new THREE.Mesh(unitBox, new THREE.MeshLambertMaterial({ color: '#3a4049' }));
+      lip.scale.set(1.012, 0.12, 1.012); lip.position.y = y; m.add(lip);
+    }
+  }
   m.position.set(x, lvl * H, z);
   scene.add(m);
   return m;
 }
-function disposeMesh(m) { m.parent?.remove(m); m.material.dispose?.(); }
+function disposeMesh(m) {
+  m.parent?.remove(m);
+  m.traverse(o => { if (o.material && !o.userData.shared) { o.material.map?.dispose(); o.material.dispose(); } });
+}
 
 // ---------- sky life: clouds, birds, planes ----------
 const skyObjs = [];
@@ -446,7 +484,7 @@ function addSparklers(c) {
   for (const [sx, sz] of [[1, -1], [-1, 1], [1, 1]]) {
     const dx = sx * Math.SQRT1_2, dz = sz * Math.SQRT1_2;
     const { tip } = arm(c.x + sx * c.w / 2, y, c.z + sz * c.d / 2, dx, dz, 0.9, 0.45, '#5b5b66');
-    emitters.push({ tip, dx, dz, acc: 0 });
+    emitters.push({ tip, dx, dz, acc: 0, lvl: c.lvl });
   }
   burst(c.x, y + 0.5, c.z, 260);
 }
@@ -521,6 +559,7 @@ function clearTrophies() {
 let state = 'idle';     // idle | play | over
 let stack, cur, debris = [], rings = [], combo = 0;
 let slowT = 0, balance = 0;      // slow-mo seconds left, free perfect floors left
+let smashes = 0, lastSpecial = false, toppling = null, orbit = null;
 const top = () => stack[stack.length - 1];
 
 function reset() {
@@ -534,7 +573,10 @@ function reset() {
   baseHue = Math.random() * 360;
   lobbyMat.color.setHSL(((baseHue + 180) % 360) / 360, 0.18, 0.72);
   stack = [{ mesh: pedestal, x: 0, z: 0, w: BASE, d: BASE }];
+  if (toppling) { toppling.falling.forEach(f => disposeMesh(f.mesh)); scene.remove(toppling.pivot); toppling = null; }
   cur = null; combo = 0; zoomGoal = 1; slowT = 0; balance = 0;
+  smashes = 0; lastSpecial = false; orbit = null; camAz = AZIM; shake = 0;
+  showWarn('');
   renderBonus();
   setHue(0);
 }
@@ -542,10 +584,26 @@ function reset() {
 function spawn() {
   const lvl = stack.length, prev = top();
   const axis = lvl % 2 ? 'x' : 'z';
-  const c = { axis, x: prev.x, z: prev.z, w: prev.w, d: prev.d, dir: 1, lvl, speed: speedFor(lvl) };
+  // the occasional special slab (never two in a row, never during perfect balance)
+  let kind = 'normal';
+  if (balance === 0 && !lastSpecial) {
+    const r = Math.random();
+    if (lvl >= SPECIAL.glassFrom && r < SPECIAL.glass) kind = 'glass';
+    else if (lvl >= SPECIAL.heavyFrom && r > 1 - SPECIAL.heavy) kind = 'heavy';
+  }
+  lastSpecial = kind !== 'normal';
+  const c = { axis, kind, x: prev.x, z: prev.z, w: prev.w, d: prev.d, dir: 1, lvl, speed: speedFor(lvl + smashes) };
+  if (kind === 'heavy') {                              // comes in wider, slides a touch slower
+    c.w = c.d = Math.min(BONUS.maxW, Math.max(prev.w, prev.d) + SPECIAL.heavyGrow);
+    c.speed *= 0.9;
+  }
   c[axis] = prev[axis] - RANGE;
   if (combo > 0) c.speed *= BONUS.steady;              // any live perfect streak steadies the slide
-  c.mesh = slab(lvl, c.x, c.z, c.w, c.d);
+  c.autoAim = HASH === '#autoplay-special'             // test aid: where autoplay taps
+    ? kind === 'heavy' ? prev[axis === 'x' ? 'w' : 'd'] * 0.45 : kind === 'glass' && Math.random() < 0.5 ? 0.3 : 0 : 0;
+  c.mesh = slab(lvl, c.x, c.z, c.w, c.d, kind);
+  showWarn(kind);
+  if (kind !== 'normal') sfx.special(kind);
   if (balance > 0) {                                   // golden glow while perfect balance is active
     c.mesh.material.emissive.set('#ffb800');
     c.mesh.material.emissiveIntensity = 0.45;
@@ -558,6 +616,8 @@ function place() {
   const size = c[sk];
   const delta = c[ax] - prev[ax];
   const ad = Math.abs(delta);
+  c.decorStart = decor.children.length;     // trophies added from here on belong to this floor
+  showWarn('');
 
   if (balance > 0) {                        // perfect balance: lands perfectly wherever you tap
     balance--;
@@ -570,12 +630,14 @@ function place() {
     return land(c);
   }
 
-  if (ad >= size) {                         // total miss
+  if (ad >= (size + prev[sk]) / 2) {        // total miss
     dropChunk(c.mesh, Math.sign(delta) || 1, ax);
     sfx.fall();
     cur = null;
     return gameOver();
   }
+
+  if (c.kind === 'glass' && ad > PERFECT) return smash(c);   // glass only survives a perfect landing
 
   if (ad <= PERFECT) {                      // perfect
     c[ax] = prev[ax];
@@ -600,6 +662,8 @@ function place() {
     if (step === 3) addBanners(c);
     if (step === 6) addSparklers(c);
     if (step === 10) addGlow(c);
+  } else if (c.kind === 'heavy') {          // heavy: never cut, lands right where it is
+    combo = 0;
   } else {                                  // slice the overhang
     combo = 0;
     const s = Math.sign(delta);
@@ -619,9 +683,14 @@ function place() {
 function land(c) {
   c.mesh.position.set(c.x, c.lvl * H, c.z);
   c.mesh.scale.set(c.w, H, c.d);
-  facade(c.x, c.lvl * H + 0.02, c.z, c.w, c.d,
+  const inst = [glass.count, balc.count, rail.count];   // where this floor's windows start
+  if (c.kind === 'normal') facade(c.x, c.lvl * H + 0.02, c.z, c.w, c.d,
     { balcony: c.lvl >= STAGE.balcony && c.lvl % 3 !== 0, parity: c.lvl % 2, lit: 0.16 + 0.5 * nightFor(c.lvl) });
-  stack.push({ mesh: c.mesh, x: c.x, z: c.z, w: c.w, d: c.d });
+  if (c.kind === 'heavy') { sfx.heavy(); shake = 0.35; }
+  stack.push({ mesh: c.mesh, x: c.x, z: c.z, w: c.w, d: c.d, kind: c.kind, inst,
+    decor: decor.children.slice(c.decorStart ?? decor.children.length) });
+  const fail = unstable();
+  if (fail) { cur = null; return topple(fail); }
   setScore(stack.length - 1);
   setHue(c.lvl);
   if (stack.length > 4) ui.hint.classList.remove('on');
@@ -633,6 +702,109 @@ function dropChunk(m, s, ax) {
   const v = new THREE.Vector3(); v[ax] = s * 1.6;
   const spin = new THREE.Vector3(); spin[ax === 'x' ? 'z' : 'x'] = (ax === 'x' ? -s : s) * (1.5 + Math.random() * 2);
   debris.push({ mesh: m, v, spin });
+}
+
+// ---------- glass: shatters unless it lands perfectly ----------
+const shardMat = new THREE.MeshLambertMaterial({ color: '#d8f4ff', emissive: '#8fd3ff', emissiveIntensity: 0.4, transparent: true, opacity: 0.7 });
+function smash(c) {
+  const m = c.mesh, p = m.position;
+  for (let i = 0; i < 36; i++) {
+    const s = new THREE.Mesh(unitBox, shardMat);
+    s.userData.shared = true;
+    s.scale.set(rand(0.2, 0.55), 0.05, rand(0.2, 0.55));
+    s.position.set(p.x + rand(-c.w, c.w) / 2, p.y + rand(-0.2, 0.2), p.z + rand(-c.d, c.d) / 2);
+    s.rotation.set(rand(0, 3), rand(0, 3), rand(0, 3));
+    scene.add(s);
+    debris.push({ mesh: s, v: new THREE.Vector3(rand(-3, 3), rand(0.5, 4), rand(-3, 3)), spin: new THREE.Vector3(rand(-9, 9), 0, rand(-9, 9)) });
+  }
+  for (let i = 0; i < 70; i++)
+    particle(p.x, p.y, p.z, rand(-4, 4), rand(0, 5), rand(-4, 4), rand(0.4, 1), 8, 1, pick(['#ffffff', '#c4ecff', '#8fd3ff']));
+  disposeMesh(m);
+  cur = null;
+  combo = 0; smashes++;
+  popText('Smashed! No floor');
+  sfx.smash();
+  renderBonus();
+  spawn();                                  // the same floor comes again, a little faster
+}
+
+// ---------- heavy floors: does the weight above each floor still sit over it? ----------
+function unstable() {
+  let W = 0, mx = 0, mz = 0;
+  for (let i = stack.length - 1; i >= 1; i--) {
+    const f = stack[i], w = f.w * f.d * (f.kind === 'heavy' ? SPECIAL.heavyWeight : 1);
+    W += w; mx += f.x * w; mz += f.z * w;
+    const s = stack[i - 1], cx = mx / W, cz = mz / W;
+    const ex = Math.abs(cx - s.x) - s.w / 2, ez = Math.abs(cz - s.z) - s.d / 2;
+    if (ex > 0 || ez > 0) {
+      const axis = ex >= ez ? 'x' : 'z';
+      return { i: i - 1, axis, sign: Math.sign(axis === 'x' ? cx - s.x : cz - s.z) || 1 };
+    }
+  }
+  return null;
+}
+
+function topple({ i, axis, sign }) {
+  const sup = stack[i], other = axis === 'x' ? 'z' : 'x', sk = axis === 'x' ? 'w' : 'd';
+  const edge = sup[axis] + sign * sup[sk] / 2;
+  const pivot = new THREE.Group();
+  pivot.position[axis] = edge; pivot.position[other] = sup[other]; pivot.position.y = i * H + H / 2;
+  scene.add(pivot); pivot.updateMatrixWorld();
+  const falling = stack.splice(i + 1);
+  let reach = 0;                            // how far the falling part pokes past the edge
+  for (const f of falling) {
+    pivot.attach(f.mesh);
+    f.decor.forEach(o => pivot.attach(o));
+    reach = Math.max(reach, sign * (f[axis] - edge) + f[sk] / 2);
+  }
+  for (let k = emitters.length - 1; k >= 0; k--) if (emitters[k].lvl > i) emitters.splice(k, 1);
+  // windows are instanced: remember each one's matrix relative to the pivot so they can tip with it
+  const toPivot = new THREE.Matrix4().makeTranslation(-pivot.position.x, -pivot.position.y, -pivot.position.z);
+  const inst = [];
+  [glass, balc, rail].forEach((im, k) => {
+    for (let n = falling[0].inst[k]; n < im.count; n++) {
+      const m = new THREE.Matrix4(); im.getMatrixAt(n, m);
+      inst.push({ im, n, local: toPivot.clone().multiply(m) });
+    }
+  });
+  toppling = { pivot, axis, sign, ang: 0, vel: 0, vy: 0, phase: 'tip', inst, falling, restY: GROUND + Math.max(0, reach) };
+  popText('Timber! The tower toppled');
+  sfx.creak();
+  shake = 0.25;
+  setScore(stack.length - 1);
+  gameOver(2.6);
+}
+
+function updateTopple(dt) {
+  const T = toppling;
+  if (!T || T.phase === 'rest') return;
+  if (T.phase === 'tip') {
+    T.vel += (0.8 + 5 * Math.sin(T.ang)) * dt;
+    T.ang = Math.min(Math.PI / 2, T.ang + T.vel * dt);
+    if (T.ang >= Math.PI / 2) T.phase = 'drop';
+  } else {
+    T.vy -= 22 * dt;
+    T.pivot.position.y += T.vy * dt;
+    if (T.pivot.position.y <= T.restY) {
+      T.pivot.position.y = T.restY; T.phase = 'rest';
+      sfx.crash(); shake = 0.8;
+      const p = T.pivot.position;
+      for (let k = 0; k < 160; k++)
+        particle(p.x + rand(-2, 2) + T.sign * (T.axis === 'x' ? rand(0, 8) : 0), GROUND + 0.3, p.z + rand(-2, 2) + T.sign * (T.axis === 'z' ? rand(0, 8) : 0),
+          rand(-2, 2), rand(1, 4), rand(-2, 2), rand(0.8, 1.6), 5, 1.5, pick(['#b9b2a6', '#d8d2c6', '#8f887d']));
+    }
+  }
+  if (T.axis === 'x') T.pivot.rotation.z = -T.sign * T.ang; else T.pivot.rotation.x = T.sign * T.ang;
+  T.pivot.updateMatrixWorld(true);
+  const m = new THREE.Matrix4();
+  for (const e of T.inst) { m.multiplyMatrices(T.pivot.matrixWorld, e.local); e.im.setMatrixAt(e.n, m); }
+  glass.instanceMatrix.needsUpdate = balc.instanceMatrix.needsUpdate = rail.instanceMatrix.needsUpdate = true;
+}
+
+function showWarn(kind) {
+  ui.warn.className = kind === 'glass' || kind === 'heavy' ? 'on ' + kind : '';
+  if (kind === 'glass') ui.warn.textContent = 'Glass floor · land it perfectly';
+  if (kind === 'heavy') ui.warn.textContent = "Heavy floor · won't be cut, mind the balance";
 }
 
 function ring(c) {
@@ -721,28 +893,38 @@ function startGame() {
   state = 'play';
   ui.start.hidden = true; ui.over.hidden = true; ui.hud.hidden = false;
   ui.score.textContent = '0'; setBestLabel();
+  ui.hint.textContent = 'Tap anywhere to drop the floor';
   ui.hint.classList.add('on');
   spawn();
 }
 
-function gameOver() {
+function gameOver(delay = 0.8) {
   state = 'over';
+  showWarn('');
   renderBonus();
+  // orbit: one full circle from the top of the tower down to the street, then pull back
+  orbit = { t: -delay, dur: clamp(3 + stack.length * 0.06, 3.5, 7.5), fromY: camY, toY: GROUND + 2.4 };
+  ui.hint.textContent = 'Tap to skip';
   const score = stack.length - 1;
   const isNew = score > best;
   if (isNew) { best = score; saveBest(); }
   ui.final.textContent = score;
   ui.newBest.hidden = !isNew;
   ui.overBest.textContent = `Best ${best}`;
-  ui.hint.classList.remove('on');
+  ui.hint.classList.add('on');
   sfx.gameOver();
   if (isNew && score > 2) sfx.newBest();
+}
+
+function finishOrbit() {
+  orbit = null; camAz = AZIM;
   // pull back to show the whole building, street included
   const tall = stack.length * H - GROUND;
   zoomGoal = Math.min(1, 0.56 * VIEW_H / (tall * Math.cos(ELEV) + 3));
   // centre the tower in the gap between the score (top) and the button (bottom)
   overY = (stack.length * H + GROUND) / 2 + 0.06 * VIEW_H / (zoomGoal * Math.cos(ELEV));
-  setTimeout(() => { if (state === 'over') { ui.hud.hidden = true; ui.over.hidden = false; } }, 700);
+  ui.hint.classList.remove('on');
+  ui.hud.hidden = true; ui.over.hidden = false;
 }
 
 $('startBtn').addEventListener('click', startGame);
@@ -762,7 +944,9 @@ for (const [id, key] of [['musicBtn', 'music'], ['sfxBtn', 'sfx']]) {
 
 addEventListener('pointerdown', e => {
   audio.unlock();                       // browsers only allow sound after a touch
-  if (state !== 'play' || e.target.closest('button')) return;
+  if (e.target.closest('button')) return;
+  if (state === 'over' && orbit && orbit.t > 0.3) { orbit.t = orbit.dur; return; }   // skip the orbit
+  if (state !== 'play') return;
   e.preventDefault();
   place();
 }, { passive: false });
@@ -783,7 +967,7 @@ function resize() {
 addEventListener('resize', resize);
 resize();
 
-const AUTO = location.hash === '#autoplay';   // test aid: plays itself
+const AUTO = HASH.startsWith('#autoplay');   // test aid: plays itself
 if (AUTO) addEventListener('load', () => setTimeout(startGame, 300));
 
 // ---------- loop ----------
@@ -825,13 +1009,15 @@ function frame() {
     cur.mesh.position[ax] = cur[ax];
     // autoplay taps on target, sloppily every 13th floor, and at random during perfect balance
     if (AUTO && stack.length > 31) { if (Math.random() < 0.02) place(); }        // demo run ends around floor 30
-    else if (AUTO && (balance > 0 ? Math.random() < 0.03 : Math.abs(cur[ax] - prev[ax]) < (stack.length % 13 ? 0.08 : 0.5))) place();
+    else if (AUTO && (balance > 0 ? Math.random() < 0.03
+      : Math.abs(cur[ax] - prev[ax] - cur.autoAim) < (stack.length % 13 || cur.autoAim ? 0.08 : 0.5))) place();
   }
 
   updateStreet(dt, time);
   spawnSky(dt, stack.length - 1);
   updateSky(dt);
   updateTrophies(dt, time);
+  updateTopple(dt);
   audio.update({ level: stack.length - 1, play: state === 'play', over: state === 'over',
     slow: slowT > 0, balance: balance > 0, night }, dt);
   night += (nightGoal - night) * Math.min(1, dt * 1.5);
@@ -866,12 +1052,27 @@ function frame() {
   }
 
   // camera follows the top of the tower; at game over it eases out to frame the whole building
-  const goalY = state === 'over' ? overY : Math.max(0, stack.length - 1) * H + 1.2;
-  camY += (goalY - camY) * Math.min(1, dt * 4);
+  let goalY = Math.max(0, stack.length - 1) * H + 1.2, follow = 4;
+  if (state === 'over') {
+    if (!orbit) goalY = overY;
+    else if ((orbit.t += dt) < 0) goalY = camY;                  // hold while the last piece falls
+    else if (orbit.t < orbit.dur) {
+      const k = orbit.t / orbit.dur, e = k * k * (3 - 2 * k);
+      camAz = AZIM + e * Math.PI * 2;
+      goalY = orbit.fromY + (orbit.toY - orbit.fromY) * e;
+      follow = 10;
+    } else finishOrbit();
+  }
+  camY += (goalY - camY) * Math.min(1, dt * follow);
   zoom += (zoomGoal - zoom) * Math.min(1, dt * 3);
   if (Math.abs(cam.zoom - zoom) > 1e-4) { cam.zoom = zoom; cam.updateProjectionMatrix(); }
   camTarget.set(0, camY, 0);
+  camDir.set(Math.cos(ELEV) * Math.sin(camAz), Math.sin(ELEV), Math.cos(ELEV) * Math.cos(camAz));
   cam.position.copy(camTarget).addScaledVector(camDir, DIST);
+  if (shake > 0.001) {
+    cam.position.x += rand(-1, 1) * shake * 0.3; cam.position.y += rand(-1, 1) * shake * 0.3;
+    shake *= Math.max(0, 1 - dt * 6);
+  }
   cam.lookAt(camTarget);
   sun.position.set(2, camY + 10, 7); sun.target.position.set(0, camY, 0);
 

@@ -10,6 +10,14 @@ A one-tap 3D tower stacking game for phones.
   - **3 in a row:** wider floor, grows the slab on both sides.
   - **6 in a row:** slow-mo, half speed for 6 seconds.
   - **10 in a row:** perfect balance, the next 5 floors land perfectly wherever you tap.
+- Special slabs mix in higher up (never two in a row):
+  - **Heavy** (from floor 15): a wider steel slab that is never cut. It can widen the tower again,
+    but it weighs four times as much: if the weight above any floor hangs past that floor's edge,
+    the top of the tower topples onto the street and the game ends (only standing floors count).
+  - **Glass** (from floor 20): must land perfectly. Otherwise it shatters: no floor, no points,
+    the streak resets, and the next slab still comes in faster.
+- At game over the camera circles the tower from the top down to the street (tap to skip),
+  then pulls back to show the whole building.
 - Perfects leave trophies on the building, so the zoomed-out view at game over shows your run:
   a flag on the corner for every perfect, PERFECT banners under each widened floor (3 in a row),
   sparklers and confetti at 6 in a row, and a glowing floor at 10 in a row.

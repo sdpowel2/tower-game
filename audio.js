@@ -223,6 +223,35 @@ export function createAudio() {
       const t = now() + 0.8;
       [60, 64, 67, 72, 76, 79, 84].forEach((m, i) => bell(m, t + i * 0.07, 0.09, 0.7));
     },
+    special(kind) {                                  // a new special slab slides in
+      if (!on()) return;
+      const t = now();
+      if (kind === 'glass') [88, 91, 95].forEach((m, i) => bell(m, t + i * 0.05, 0.05, 0.4));
+      else { osc({ type: 'sawtooth', f: 98, t, a: 0.03, d: 0.35, vol: 0.09, cut: 500 }); osc({ type: 'sawtooth', f: 73, t: t + 0.18, a: 0.03, d: 0.45, vol: 0.09, cut: 500 }); }
+    },
+    smash() {                                        // glass shatter: a spray of pings over a noise crash
+      if (!on()) return;
+      const t = now();
+      noise({ t, d: 0.5, vol: 0.22, type: 'highpass', f: 3000, wet: 0.3 });
+      for (let i = 0; i < 14; i++) osc({ f: rand(2500, 7000), t: t + rand(0, 0.35), d: rand(0.05, 0.25), vol: 0.035, wet: 0.4 });
+    },
+    heavy() {                                        // deep boom and a metal clank
+      if (!on()) return;
+      osc({ f: 75, f2: 30, d: 0.6, vol: 0.6 });
+      noise({ d: 0.35, vol: 0.2, type: 'lowpass', f: 400 });
+      osc({ type: 'square', f: 180, d: 0.18, vol: 0.05, cut: 1800 }); osc({ type: 'square', f: 267, d: 0.25, vol: 0.04, cut: 1800 });
+    },
+    creak() {                                        // the tower starts to lean
+      if (!on()) return;
+      osc({ type: 'sawtooth', f: 110, f2: 55, a: 0.3, d: 1.6, vol: 0.08, cut: 450 });
+      noise({ a: 0.4, d: 1.5, vol: 0.05, f: 300, q: 4 });
+    },
+    crash() {                                        // the toppled top hits the street
+      if (!on()) return;
+      osc({ f: 60, f2: 25, d: 1.2, vol: 0.7 });
+      noise({ d: 1.4, vol: 0.35, type: 'lowpass', f: 900, f2: 200, wet: 0.3 });
+      for (let i = 0; i < 8; i++) noise({ t: now() + rand(0.05, 0.6), d: 0.12, vol: 0.1, f: rand(800, 3000), q: 3 });
+    },
     birds() {
       if (!on()) return;
       const t = now();

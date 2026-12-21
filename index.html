@@ -56,6 +56,10 @@ body{
 }
 #pop.show{animation:pop .9s ease-out}
 @keyframes pop{0%{opacity:0;transform:translate(-50%,10px) scale(.8)}15%{opacity:1;transform:translate(-50%,0) scale(1.1)}70%{opacity:1}100%{opacity:0;transform:translate(-50%,-30px) scale(1)}}
+#warn{position:fixed;left:50%;top:calc(34% + 44px);transform:translateX(-50%);pointer-events:none;font:700 14px/1 Archivo,sans-serif;padding:9px 14px;border-radius:999px;white-space:nowrap;opacity:0;transition:opacity .25s}
+#warn.on{opacity:1}
+#warn.glass{background:#dff5ff;color:#0b4a6b;box-shadow:0 0 16px rgb(140 210 255 / .8)}
+#warn.heavy{background:#ffcc1a;color:#1d1d1f}
 #hint{
   position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 28px);text-align:center;
   font-weight:700;font-size:16px;opacity:0;transition:opacity .4s;pointer-events:none;
@@ -103,6 +107,7 @@ button:focus-visible{outline:3px solid #fff;outline-offset:4px}
   <button id="musicBtn" type="button" aria-label="Music" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><path class="off" d="M3 3l18 18"/></svg></button>
   <button id="sfxBtn" type="button" aria-label="Sound effects" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M11 5L6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/><path class="off" d="M3 3l18 18"/></svg></button>
 </div>
+<div id="warn"></div>
 <div id="hint">Tap anywhere to drop the floor</div>
 
 <section class="panel" id="start">
@@ -114,6 +119,7 @@ button:focus-visible{outline:3px solid #fff;outline-offset:4px}
     <b>6</b><span>in a row: slow-mo</span>
     <b>10</b><span>in a row: perfect balance, 5 free floors</span>
   </div>
+  <p>Higher up, watch for heavy floors that can topple the tower and glass floors that shatter unless they land perfectly.</p>
   <button id="startBtn" type="button">Start</button>
 </section>
 
